@@ -61,8 +61,9 @@ Google only lets the phone app sign in if it's always signed with the same key.
 GitHub makes and keeps that key for you.
 
 1. In this repository open **Actions → Create signing key → Run workflow**.
-2. When it finishes (about 1 minute), open the run and download **signing-key** at the bottom of the page.
-   Unzip it. It contains 3 text files and a backup of the key.
+2. When it finishes (about 1 minute), open **Releases** on the repository's main page. You'll see a draft
+   called **Signing key - delete after use**. Download `signing-key.zip` from it and unzip it.
+   It contains 3 text files and a backup of the key.
 3. **Settings → Secrets and variables → Actions → New repository secret**. Add two secrets:
    - `PHOTOSYNC_KEYSTORE_BASE64` = contents of `1-PHOTOSYNC_KEYSTORE_BASE64.txt`
    - `PHOTOSYNC_KEYSTORE_PASSWORD` = contents of `2-PHOTOSYNC_KEYSTORE_PASSWORD.txt`
@@ -70,15 +71,14 @@ GitHub makes and keeps that key for you.
    - Package name: `dev.photosync.app`
    - SHA-1: contents of `3-SHA1-for-Google-Cloud.txt`
 5. Store `photosync-BACKUP.jks` and the password somewhere safe, such as a password manager.
-   Then delete the downloaded files from your Downloads folder.
+   Then **delete the draft release** and the downloaded files from your Downloads folder.
 
 ## Step 3 – Download the apps
 
-Open **Releases** on the right side of the repository page and download from the newest release:
+Open **Releases** on the right side of the repository page. **Latest build (main)** always has the
+newest version. Download:
 - `PhotoSync-Windows.zip`
 - `PhotoSync.apk`
-
-(A build of every change is also under **Actions → Build → the run → Artifacts**.)
 
 > Anything built **before** you added the secrets in step 2 uses a throwaway key, and its phone
 > sign-in won't work. Re-run the newest **Build** (Actions → Build → Re-run all jobs), or ask for a new release.

@@ -1,7 +1,8 @@
 name: Build
 
-# Runs on every push. Pushing a tag like v1.0.1 also publishes a Release
-# with PhotoSync-Windows.zip and PhotoSync.apk to download.
+# Every push to main updates the "Latest build" release (PhotoSync-Windows.zip
+# and PhotoSync.apk). Pushing a tag like v1.0.1 makes a numbered release.
+# Downloads go to Releases, not Actions artifacts, so they don't use artifact storage.
 on:
   push:
     branches: [main]
@@ -12,12 +13,31 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest-build' }}
+
 jobs:
+  prepare-release:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'Latest build (main)' }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Built from ${{ github.sha }}.
+            Download **PhotoSync-Windows.zip** for the PC and **PhotoSync.apk** for the phone. Setup steps are in the README.
+
   windows:
+    needs: prepare-release
+    if: always() && needs.prepare-release.result != 'failure'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Test sync engine and Drive client
@@ -38,20 +58,22 @@ jobs:
           Copy-Item windows/dist/*.exe PhotoSync-Windows/
           Copy-Item README.md PhotoSync-Windows/
           Compress-Archive PhotoSync-Windows/* PhotoSync-Windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name != 'pull_request'
         with:
-          name: PhotoSync-Windows
-          path: PhotoSync-Windows.zip
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: PhotoSync-Windows.zip
 
   android:
+    needs: prepare-release
+    if: always() && needs.prepare-release.result != 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
       - name: Test sync engine (Java)
         run: |
@@ -87,21 +109,8 @@ jobs:
             echo "SHA-1 for the Android OAuth client: $SHA1"
             echo "### Android signing SHA-1: \`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PhotoSync-Android
-          path: PhotoSync.apk
-
-  release:
-    if: github.ref_type == 'tag'
-    needs: [windows, android]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
       - uses: softprops/action-gh-release@v2
+        if: github.event_name != 'pull_request'
         with:
-          files: |
-            PhotoSync-Windows.zip
-            PhotoSync.apk
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: PhotoSync.apk

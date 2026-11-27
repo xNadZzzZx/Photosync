@@ -1,16 +1,20 @@
 name: Create signing key
 
 # Run this ONCE (Actions tab -> Create signing key -> Run workflow).
-# It makes the key the Android app is signed with. Download the
-# "signing-key" result within 24 hours and follow README step 2.
+# It makes the key the Android app is signed with and puts it in a DRAFT release
+# called "Signing key - delete after use" (drafts are only visible to you).
+# Follow README step 2, then delete that draft.
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   key:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -24,9 +28,13 @@ jobs:
           base64 -w0 photosync.jks > out/1-PHOTOSYNC_KEYSTORE_BASE64.txt
           printf '%s' "$PW" > out/2-PHOTOSYNC_KEYSTORE_PASSWORD.txt
           keytool -list -v -keystore photosync.jks -storepass "$PW" -alias photosync | grep 'SHA1:' | awk '{print $2}' > out/3-SHA1-for-Google-Cloud.txt
-          echo "Key created. Download the 'signing-key' result below the run summary."
-      - uses: actions/upload-artifact@v4
+          echo "Key created. Open Releases and download it from the draft 'Signing key - delete after use'."
+      - name: Zip
+        run: cd out && zip ../signing-key.zip *
+      - uses: softprops/action-gh-release@v2
         with:
-          name: signing-key
-          path: out/
-          retention-days: 1
+          tag_name: signing-key
+          name: Signing key - delete after use
+          draft: true
+          files: signing-key.zip
+          body: Download signing-key.zip, follow README step 2, then delete this draft release.
