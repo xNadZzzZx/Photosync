@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PhotoSync for Windows - two-way sync between a PC folder and a Google Drive
-folder, comparing files by MD5.
+folder, comparing files by SHA-256.
 
     photosync install            set up, preview, then sync in the background from every login
     photosync sync               sync once now
@@ -149,12 +149,12 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False):
         if lk is None:
             log.info("Another sync is already running; skipping.")
             return
-        state = State(os.path.join(APP_DIR, "state.db"))
+        state = State(os.path.join(APP_DIR, "state-sha256.db"))
         local = LocalFS(cfg["local_folder"], state, os.path.join(APP_DIR, "trash"))
         drive = Drive(auth(), cfg["drive_folder"])
         t0 = time.time()
         L, R, S = local.scan(), drive.list_all(), state.all()
-        actions = plan(L, R, S)
+        actions = plan(L, R, S, state.md5s())
         work = [a for a in actions if a.kind not in ("record", "forget")]
         if dry_run:
             print(f"{len(L)} local files, {len(R)} on Drive. Would do {len(work)} changes:")
@@ -286,7 +286,7 @@ def cmd_status(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="photosync", description="Two-way photo sync with Google Drive (MD5-based)")
+    ap = argparse.ArgumentParser(prog="photosync", description="Two-way photo sync with Google Drive (SHA-256-based)")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("install", help="set up and start background sync").set_defaults(fn=cmd_install)
     sub.add_parser("uninstall", help="stop background sync").set_defaults(fn=cmd_uninstall)

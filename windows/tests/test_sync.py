@@ -20,11 +20,14 @@ class FakeDrive:
         self.downloads = 0
         self.trashed = []
         self.n = 0
+        self.md5_only = set()   # paths for which "Drive" reports no SHA-256
 
     def _e(self, rel):
         self.n += 1
         b = self.files[rel]
-        return Entry(hashlib.md5(b).hexdigest(), len(b), 1000.0 + self.n, f"id{self.n}")
+        md5 = hashlib.md5(b).hexdigest()
+        h = "md5:" + md5 if rel in self.md5_only else hashlib.sha256(b).hexdigest()
+        return Entry(h, len(b), 1000.0 + self.n, f"id{self.n}", md5=md5)
 
     def list_all(self):
         self.entries = {p: self.entries.get(p) or self._e(p) for p in self.files}
@@ -89,7 +92,7 @@ class Device:
     def sync(self, safety=True):
         local = LocalFS(self.root, self.state)
         L, R, S = local.scan(), self.drive.list_all(), self.state.all()
-        actions = plan(L, R, S)
+        actions = plan(L, R, S, self.state.md5s())
         if safety:
             check_safety(actions, max(len(S), 1), 20, 0.25)
         return execute(actions, local, self.drive, self.state, self.name, "20261127-1100", self.log.append)
@@ -200,6 +203,32 @@ class SyncTests(unittest.TestCase):
         trash = os.path.join(self.phone.root, ".photosync-trash")
         found = [f for _, _, fs in os.walk(trash) for f in fs]
         self.assertEqual(found, ["a.jpg"])
+
+    def test_drive_without_sha256_falls_back_to_md5(self):
+        self.drive.md5_only = {"a.jpg", "b.jpg"}
+        self.pc.write("a.jpg", b"a"); self.pc.write("b.jpg", b"b")
+        self.phone.write("b.jpg", b"b")          # identical file already on the phone
+        self.both()
+        self.assertEqual(self.drive.uploads, 2)
+        self.assertEqual(self.drive.downloads, 1)  # only a.jpg; b.jpg matched by MD5
+        up, down = self.drive.uploads, self.drive.downloads
+        self.both()                                # stable: no loop of re-uploads
+        self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
+        self.phone.write("a.jpg", b"a edited")
+        self.both()
+        self.assertEqual(self.pc.read("a.jpg"), b"a edited")
+        # rename and delete must still be recognised for files Drive reports only by MD5
+        up, down = self.drive.uploads, self.drive.downloads
+        self.drive.md5_only.add("moved/b.jpg")
+        os.makedirs(os.path.join(self.pc.root, "moved"))
+        os.rename(os.path.join(self.pc.root, "b.jpg"), os.path.join(self.pc.root, "moved", "b.jpg"))
+        self.both()
+        self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
+        self.assertIn("moved/b.jpg", self.phone.files())
+        os.remove(os.path.join(self.phone.root, "a.jpg"))
+        self.both()
+        self.assertNotIn("a.jpg", self.pc.files())
+        self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
 
     def test_plan_table(self):
         e = lambda m: Entry(m)

@@ -1,22 +1,24 @@
-"""Local folder: scanning with MD5, and file operations used by the engine."""
+"""Local folder: scanning with SHA-256 (+ MD5 for the fallback), and file operations used by the engine."""
 import hashlib
 import os
 import shutil
 import sys
 import time
 
-from .engine import Entry
+from .engine import Entry, same_content
 
 SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", ".nomedia"}
 TEMP_SUFFIX = ".photosync-part"
 
 
-def md5_file(path: str) -> str:
-    h = hashlib.md5()
+def hash_file(path: str):
+    """SHA-256 and MD5 in one read of the file."""
+    sha, md5 = hashlib.sha256(), hashlib.md5()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
+            sha.update(chunk)
+            md5.update(chunk)
+    return sha.hexdigest(), md5.hexdigest()
 
 
 def skipped(name: str) -> bool:
@@ -47,13 +49,13 @@ class LocalFS:
                 rel = os.path.relpath(full, self.root).replace(os.sep, "/")
                 try:
                     st = os.stat(full)
-                    md5 = self.state.cached_md5(rel, st.st_size, st.st_mtime_ns)
-                    if md5 is None:
-                        md5 = md5_file(full)
-                        self.state.cache_md5(rel, st.st_size, st.st_mtime_ns, md5)
+                    hashes = self.state.cached_hash(rel, st.st_size, st.st_mtime_ns)
+                    if hashes is None:
+                        hashes = hash_file(full)
+                        self.state.cache_hash(rel, st.st_size, st.st_mtime_ns, *hashes)
                 except OSError:
                     continue  # file is being written or was just removed; next run gets it
-                out[rel] = Entry(md5, st.st_size, st.st_mtime)
+                out[rel] = Entry(hashes[0], st.st_size, st.st_mtime, md5=hashes[1])
         self.state.prune_cache(set(out))
         self.state.commit()
         self.entries = out
@@ -67,18 +69,20 @@ class LocalFS:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         return p
 
-    def finish_download(self, tmp: str, rel: str, md5: str, mtime: float):
-        got = md5_file(tmp)
-        if got != md5:
+    def finish_download(self, tmp: str, rel: str, remote: Entry) -> Entry:
+        sha, md5 = hash_file(tmp)
+        if not same_content(Entry(sha, md5=md5), remote):
             os.remove(tmp)
-            raise IOError(f"MD5 mismatch after download ({got} != {md5})")
-        if mtime:
-            os.utime(tmp, (mtime, mtime))
+            raise IOError(f"hash mismatch after download ({sha} != {remote.hash})")
+        if remote.mtime:
+            os.utime(tmp, (remote.mtime, remote.mtime))
         dest = self.abspath(rel)
         os.replace(tmp, dest)
         st = os.stat(dest)
-        self.state.cache_md5(rel, st.st_size, st.st_mtime_ns, md5)
-        self.entries[rel] = Entry(md5, st.st_size, st.st_mtime)
+        self.state.cache_hash(rel, st.st_size, st.st_mtime_ns, sha, md5)
+        e = Entry(sha, st.st_size, st.st_mtime, md5=md5)
+        self.entries[rel] = e
+        return e
 
     def move(self, src: str, dst: str):
         s, d = self.abspath(src), self.abspath(dst)
@@ -86,7 +90,7 @@ class LocalFS:
         os.replace(s, d)
         e = self.entries.pop(src)
         st = os.stat(d)
-        self.state.cache_md5(dst, st.st_size, st.st_mtime_ns, e.md5)
+        self.state.cache_hash(dst, st.st_size, st.st_mtime_ns, e.hash, e.md5)
         self.entries[dst] = e
 
     def trash(self, rel: str):

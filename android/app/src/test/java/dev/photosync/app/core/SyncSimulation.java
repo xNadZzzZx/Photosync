@@ -8,16 +8,17 @@ import java.util.*;
 /** Plain-Java simulation of a PC and a phone syncing through one fake Drive. Run with: java SyncSimulation */
 public class SyncSimulation {
     public static class MemState implements Sync.StateStore {
-        Map<String, String> synced = new HashMap<>();
+        Map<String, String> synced = new HashMap<>(), md5 = new HashMap<>();
         Map<String, String[]> cache = new HashMap<>();
         public Map<String, String> all() { return new HashMap<>(synced); }
-        public void set(String p, String m) { synced.put(p, m); }
-        public void remove(String p) { synced.remove(p); }
-        public String cachedMd5(String p, long s, long t) {
+        public Map<String, String> md5s() { return new HashMap<>(md5); }
+        public void set(String p, String h, String m) { synced.put(p, h); md5.put(p, m); }
+        public void remove(String p) { synced.remove(p); md5.remove(p); }
+        public String[] cachedHash(String p, long s, long t) {
             String[] c = cache.get(p);
-            return c != null && c[0].equals(s + "") && c[1].equals(t + "") ? c[2] : null;
+            return c != null && c[0].equals(s + "") && c[1].equals(t + "") ? new String[]{c[2], c[3]} : null;
         }
-        public void cacheMd5(String p, long s, long t, String m) { cache.put(p, new String[]{s + "", t + "", m}); }
+        public void cacheHash(String p, long s, long t, String sha, String m) { cache.put(p, new String[]{s + "", t + "", sha, m}); }
         public void pruneCache(Set<String> keep) { cache.keySet().retainAll(keep); }
         public void commit() {}
     }
@@ -26,10 +27,13 @@ public class SyncSimulation {
         Map<String, byte[]> files = new HashMap<>();
         Map<String, Sync.Entry> entries = new HashMap<>();
         Map<String, String> idToPath = new HashMap<>();
+        Set<String> md5Only = new HashSet<>();   // paths for which "Drive" reports no SHA-256
         int uploads, downloads, n;
         Sync.Entry mk(String p) {
             n++; String id = "id" + n; idToPath.put(id, p);
-            return new Sync.Entry(md5(files.get(p)), files.get(p).length, 1000 + n, id);
+            byte[] b = files.get(p);
+            String m = digest("MD5", b);
+            return new Sync.Entry(md5Only.contains(p) ? "md5:" + m : digest("SHA-256", b), b.length, 1000 + n, id, m);
         }
         public Map<String, Sync.Entry> listAll() {
             Map<String, Sync.Entry> m = new HashMap<>();
@@ -47,14 +51,14 @@ public class SyncSimulation {
         }
         public void trash(String p) { files.remove(p); entries.remove(p); }
         public void move(String s, String d) {
-            files.put(d, files.remove(s)); Sync.Entry e = entries.remove(s); entries.put(d, e); idToPath.put(e.id, d);
+            files.put(d, files.remove(s)); entries.remove(s); Sync.Entry e = mk(d); entries.put(d, e);
         }
     }
 
-    static String md5(byte[] b) {
+    static String digest(String alg, byte[] b) {
         try {
             StringBuilder sb = new StringBuilder();
-            for (byte x : MessageDigest.getInstance("MD5").digest(b)) sb.append(String.format("%02x", x));
+            for (byte x : MessageDigest.getInstance(alg).digest(b)) sb.append(String.format("%02x", x));
             return sb.toString();
         } catch (Exception e) { throw new RuntimeException(e); }
     }
@@ -75,7 +79,7 @@ public class SyncSimulation {
         }
         Map<String, Integer> sync() throws Exception {
             LocalFolder lf = new LocalFolder(root, trash, st, null);
-            List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all());
+            List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
             Sync.checkSafety(a, Math.max(st.all().size(), 1), 20, 0.25);
             return Sync.execute(a, lf, d, st, name, "20261127-1100", s -> {});
         }
@@ -120,6 +124,22 @@ public class SyncSimulation {
         Map<String, Integer> c1 = phone.sync(); Map<String, Integer> c2 = pc.sync();
         check(c1.containsKey("move_remote") && c2.containsKey("move_local") && drive.uploads == u && drive.downloads == dl
                 && pc.files().contains("Album/IMG_1.jpg"), "rename = move, no re-transfer");
+
+        drive.md5Only.add("old/a.jpg"); drive.md5Only.add("old/b.jpg");
+        pc.write("old/a.jpg", "old a"); pc.write("old/b.jpg", "old b"); phone.write("old/b.jpg", "old b");
+        u = drive.uploads; dl = drive.downloads;
+        pc.sync(); phone.sync(); pc.sync();
+        check(drive.uploads - u == 2 && drive.downloads - dl == 1, "Drive without SHA-256: matched by MD5");
+        u = drive.uploads; dl = drive.downloads;
+        pc.sync(); phone.sync(); pc.sync();
+        check(drive.uploads == u && drive.downloads == dl, "MD5-only files stay stable (no re-upload loop)");
+        drive.md5Only.add("old/b-renamed.jpg");
+        new File(pc.root, "old/b.jpg").renameTo(new File(pc.root, "old/b-renamed.jpg"));
+        new File(phone.root, "old/a.jpg").delete();
+        pc.sync(); phone.sync(); pc.sync();
+        check(drive.uploads == u && drive.downloads == dl && phone.files().contains("old/b-renamed.jpg")
+                && !pc.files().contains("old/a.jpg"), "MD5-only files: rename and delete recognised");
+
 
         for (int i = 0; i < 40; i++) pc.write("bulk/" + i + ".jpg", "x" + i);
         pc.sync(); phone.sync();

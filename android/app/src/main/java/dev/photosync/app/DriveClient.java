@@ -23,7 +23,7 @@ public class DriveClient implements Sync.Remote {
     static String API = "https://www.googleapis.com/drive/v3";
     static String UPLOAD = "https://www.googleapis.com/upload/drive/v3";
     static final String FOLDER = "application/vnd.google-apps.folder";
-    static final String FIELDS = "id,name,mimeType,md5Checksum,size,modifiedTime";
+    static final String FIELDS = "id,name,mimeType,md5Checksum,sha256Checksum,size,modifiedTime";
 
     private final Tokens tokens;
     private final String folderPath;
@@ -179,8 +179,9 @@ public class DriveClient implements Sync.Remote {
     }
 
     private static Sync.Entry toEntry(JSONObject f) {
-        return new Sync.Entry(f.optString("md5Checksum"), f.optLong("size", 0),
-                parseTime(f.optString("modifiedTime", "")), f.optString("id"));
+        String md5 = f.optString("md5Checksum"), sha = f.optString("sha256Checksum", "");
+        return new Sync.Entry(sha.isEmpty() ? "md5:" + md5 : sha, f.optLong("size", 0),
+                parseTime(f.optString("modifiedTime", "")), f.optString("id"), md5);
     }
 
     @Override public Sync.Entry entry(String path) { return entries.get(path); }

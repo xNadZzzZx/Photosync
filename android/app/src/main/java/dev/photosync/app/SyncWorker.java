@@ -98,7 +98,7 @@ public class SyncWorker extends Worker {
 
             Map<String, Sync.Entry> L = local.scan(), R = drive.listAll();
             Map<String, String> S = state.all();
-            List<Sync.Action> actions = Sync.plan(L, R, S);
+            List<Sync.Action> actions = Sync.plan(L, R, S, state.md5s());
             List<Sync.Action> work = new ArrayList<>();
             for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
 

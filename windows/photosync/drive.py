@@ -2,8 +2,8 @@
 
 Sign-in uses the OAuth "installed app" flow with PKCE: a browser opens, you
 approve, and Google redirects back to a temporary server on 127.0.0.1.
-Drive already stores an md5Checksum for every uploaded file, so the remote
-side never has to be downloaded just to compare it.
+Drive already stores a sha256Checksum (and md5Checksum) for every uploaded
+file, so the remote side never has to be downloaded just to compare it.
 """
 import base64
 import hashlib
@@ -26,7 +26,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 FOLDER = "application/vnd.google-apps.folder"
-FIELDS = "id,name,mimeType,md5Checksum,size,modifiedTime"
+FIELDS = "id,name,mimeType,md5Checksum,sha256Checksum,size,modifiedTime"
 
 
 class DriveError(Exception):
@@ -124,6 +124,11 @@ def _parse_time(s: str) -> float:
     return datetime.strptime(s.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
 
 
+def _entry(f) -> Entry:
+    h = f.get("sha256Checksum") or "md5:" + f["md5Checksum"]
+    return Entry(h, int(f.get("size", 0)), _parse_time(f.get("modifiedTime")), f["id"], md5=f.get("md5Checksum"))
+
+
 # ------------------------------------------------------------------ drive
 class Drive:
     def __init__(self, auth: Auth, folder_path: str):
@@ -206,7 +211,7 @@ class Drive:
                     self.folders[rel] = f["id"]
                     stack.append(rel)
                 elif f.get("md5Checksum") and not f["name"].startswith("."):
-                    e = Entry(f["md5Checksum"], int(f.get("size", 0)), _parse_time(f.get("modifiedTime")), f["id"])
+                    e = _entry(f)
                     old = self.entries.get(rel)
                     if old is None or e.mtime > old.mtime:   # duplicate names: keep newest
                         self.entries[rel] = e
@@ -239,7 +244,7 @@ class Drive:
         r.close()
         with open(local_path, "rb") as f:
             res = self._put_file(session, f, size)
-        e = Entry(res["md5Checksum"], int(res.get("size", size)), _parse_time(res.get("modifiedTime")), res["id"])
+        e = _entry(res)
         self.entries[rel] = e
         return e
 

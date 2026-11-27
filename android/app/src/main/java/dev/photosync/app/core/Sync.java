@@ -7,16 +7,39 @@ import java.util.*;
 /**
  * Two-way sync planner and executor - same rules as the Windows app (engine.py).
  *
- *   L = MD5 of the phone file, R = MD5 of the Drive file,
- *   S = MD5 recorded the last time this path was in sync (null = never).
+ *   L = SHA-256 of the phone file, R = SHA-256 of the Drive file,
+ *   S = SHA-256 recorded the last time this path was in sync (null = never).
+ *
+ * If Drive leaves out a file's SHA-256, its hash is "md5:<md5>" and it is
+ * matched against the phone file's MD5 instead (see reconcile).
  */
 public final class Sync {
     private Sync() {}
 
     public static final class Entry {
-        public final String md5; public final long size; public final long mtimeMs; public final String id;
-        public Entry(String md5, long size, long mtimeMs, String id) {
-            this.md5 = md5; this.size = size; this.mtimeMs = mtimeMs; this.id = id;
+        public String hash;                 // SHA-256 hex, or "md5:<hex>" for a Drive file without SHA-256
+        public final long size; public final long mtimeMs; public final String id; public final String md5;
+        public Entry(String hash, long size, long mtimeMs, String id, String md5) {
+            this.hash = hash; this.size = size; this.mtimeMs = mtimeMs; this.id = id; this.md5 = md5;
+        }
+    }
+
+    public static boolean sameContent(Entry local, Entry remote) {
+        if (remote.hash.startsWith("md5:")) return local.md5 != null && local.md5.equals(remote.hash.substring(4));
+        return local.hash.equals(remote.hash);
+    }
+
+    /** Give MD5-only Drive files a SHA-256 when their content is known: from the phone file at the
+     *  same path, or from the last sync (covers files since deleted or renamed on the phone). */
+    public static void reconcile(Map<String, Entry> local, Map<String, Entry> remote,
+                                 Map<String, String> state, Map<String, String> stateMd5) {
+        for (Map.Entry<String, Entry> me : remote.entrySet()) {
+            Entry r = me.getValue();
+            if (!r.hash.startsWith("md5:")) continue;
+            String p = me.getKey(), md5 = r.hash.substring(4);
+            Entry l = local.get(p);
+            if (l != null && sameContent(l, r)) r.hash = l.hash;
+            else if (state.containsKey(p) && md5.equals(stateMd5.get(p))) r.hash = state.get(p);
         }
     }
 
@@ -30,13 +53,15 @@ public final class Sync {
         }
     }
 
-    /** Last-synced MD5 per path + MD5 cache. */
+    /** Last-synced SHA-256 per path + hash cache. */
     public interface StateStore {
         Map<String, String> all();
-        void set(String path, String md5);
+        Map<String, String> md5s();
+        void set(String path, String hash, String md5);
         void remove(String path);
-        String cachedMd5(String path, long size, long mtimeMs);
-        void cacheMd5(String path, long size, long mtimeMs, String md5);
+        /** Returns {sha256, md5} or null. */
+        String[] cachedHash(String path, long size, long mtimeMs);
+        void cacheHash(String path, long size, long mtimeMs, String sha256, String md5);
         void pruneCache(Set<String> keep);
         void commit();
     }
@@ -46,7 +71,7 @@ public final class Sync {
         Entry entry(String path);
         File file(String path);
         File tempFile(String path) throws IOException;
-        void finishDownload(File tmp, String path, String md5, long mtimeMs) throws IOException;
+        Entry finishDownload(File tmp, String path, Entry remote) throws IOException;
         void move(String src, String dst) throws IOException;
         void trash(String path) throws IOException;
     }
@@ -62,16 +87,18 @@ public final class Sync {
 
     public interface Log { void line(String s); }
 
-    public static List<Action> plan(Map<String, Entry> local, Map<String, Entry> remote, Map<String, String> state) {
+    public static List<Action> plan(Map<String, Entry> local, Map<String, Entry> remote,
+                                    Map<String, String> state, Map<String, String> stateMd5) {
+        reconcile(local, remote, state, stateMd5);
         TreeSet<String> paths = new TreeSet<>();
         paths.addAll(local.keySet()); paths.addAll(remote.keySet()); paths.addAll(state.keySet());
         List<Action> out = new ArrayList<>();
         for (String p : paths) {
-            String L = local.containsKey(p) ? local.get(p).md5 : null;
-            String R = remote.containsKey(p) ? remote.get(p).md5 : null;
+            String L = local.containsKey(p) ? local.get(p).hash : null;
+            String R = remote.containsKey(p) ? remote.get(p).hash : null;
             String S = state.get(p);
             if (L != null && R != null) {
-                if (L.equals(R)) { if (!L.equals(S)) out.add(new Action("record", p, null, "same MD5")); }
+                if (L.equals(R)) { if (!L.equals(S)) out.add(new Action("record", p, null, "same SHA-256")); }
                 else if (S == null) out.add(new Action("conflict", p, null, "different on both, never synced"));
                 else if (L.equals(S)) out.add(new Action("download", p, null, "changed on Drive"));
                 else if (R.equals(S)) out.add(new Action("upload", p, null, "changed locally"));
@@ -88,8 +115,10 @@ public final class Sync {
                 out.add(new Action("forget", p, null, "gone everywhere"));
             }
         }
-        pairMoves(out, "delete_remote", "upload", local, remote, "move_remote");
-        pairMoves(out, "delete_local", "download", remote, local, "move_local");
+        // Moved on the phone: Drive still has the old path, the phone has the new one
+        pairMoves(out, "delete_remote", "upload", NEW_LOCAL, "move_remote", remote, local, true);
+        // Moved on Drive: the phone still has the old path, Drive has the new one
+        pairMoves(out, "delete_local", "download", NEW_REMOTE, "move_local", local, remote, false);
         List<Action> res = new ArrayList<>();
         for (Action a : out) if (!a.kind.equals("_drop")) res.add(a);
         return res;
@@ -97,25 +126,32 @@ public final class Sync {
 
     private static final String NEW_LOCAL = "new local file", NEW_REMOTE = "new on Drive";
 
-    /** A rename is a delete + a new file with the same MD5: turn it into a move. */
-    private static void pairMoves(List<Action> out, String delKind, String newKind,
-                                  Map<String, Entry> newSide, Map<String, Entry> oldSide, String moveKind) {
-        Map<String, Deque<Integer>> dels = new HashMap<>();
+    /** A rename is a delete + a new file with the same content: turn it into a move.
+     *  Candidates are found by MD5 (every file has one) and confirmed with SHA-256 when Drive has it. */
+    private static void pairMoves(List<Action> out, String delKind, String newKind, String newReason, String moveKind,
+                                  Map<String, Entry> oldSide, Map<String, Entry> newSide, boolean oldIsRemote) {
+        Map<String, List<Integer>> dels = new HashMap<>();
         for (int i = 0; i < out.size(); i++) {
             Action a = out.get(i);
-            if (a.kind.equals(delKind))
-                dels.computeIfAbsent(oldSide.get(a.path).md5, k -> new ArrayDeque<>()).add(i);
+            if (a.kind.equals(delKind) && oldSide.get(a.path).md5 != null)
+                dels.computeIfAbsent(oldSide.get(a.path).md5, k -> new ArrayList<>()).add(i);
         }
         for (int i = 0; i < out.size(); i++) {
             Action a = out.get(i);
-            if (!a.kind.equals(newKind) || !newSide.containsKey(a.path)) continue;
-            if (!a.reason.equals(NEW_LOCAL) && !a.reason.equals(NEW_REMOTE)) continue;
-            Deque<Integer> q = dels.get(newSide.get(a.path).md5);
-            if (q != null && !q.isEmpty()) {
-                int j = q.poll();
-                String src = out.get(j).path;
-                out.set(j, new Action("_drop", src, null, ""));
-                out.set(i, new Action(moveKind, src, a.path, "renamed/moved (same MD5)"));
+            if (!a.kind.equals(newKind) || !a.reason.equals(newReason)) continue;
+            Entry nw = newSide.get(a.path);
+            List<Integer> cands = dels.get(nw.md5);
+            if (cands == null) continue;
+            for (int j : cands) {
+                Action d = out.get(j);
+                if (!d.kind.equals(delKind)) continue;
+                Entry old = oldSide.get(d.path);
+                boolean same = oldIsRemote ? sameContent(nw, old) : sameContent(old, nw);
+                if (same) {
+                    out.set(j, new Action("_drop", d.path, null, ""));
+                    out.set(i, new Action(moveKind, d.path, a.path, "renamed/moved (same content)"));
+                    break;
+                }
             }
         }
     }
@@ -148,18 +184,18 @@ public final class Sync {
         for (Action a : actions) {
             try {
                 switch (a.kind) {
-                    case "record": state.set(a.path, local.entry(a.path).md5); break;
+                    case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }
                     case "upload": upload(local, remote, state, a.path); break;
                     case "download": download(local, remote, state, a.path); break;
                     case "delete_local": local.trash(a.path); state.remove(a.path); break;
                     case "delete_remote": remote.trash(a.path); state.remove(a.path); break;
                     case "move_local": {
-                        String md5 = local.entry(a.path).md5;
-                        local.move(a.path, a.dest); state.remove(a.path); state.set(a.dest, md5); break;
+                        Entry e = local.entry(a.path);
+                        local.move(a.path, a.dest); state.remove(a.path); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "move_remote": {
-                        String md5 = remote.entry(a.path).md5;
-                        remote.move(a.path, a.dest); state.remove(a.path); state.set(a.dest, md5); break;
+                        remote.move(a.path, a.dest); state.remove(a.path);
+                        Entry e = local.entry(a.dest); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "conflict": {
                         String renamed = conflictName(a.path, device, stamp);
@@ -185,15 +221,15 @@ public final class Sync {
     private static void upload(Local local, Remote remote, StateStore state, String path) throws IOException {
         Entry e = local.entry(path);
         Entry r = remote.upload(local.file(path), path, e.mtimeMs);
-        if (!r.md5.equals(e.md5)) throw new IOException("MD5 mismatch after upload");
-        state.set(path, e.md5);
+        if (!sameContent(e, r)) throw new IOException("hash mismatch after upload");
+        state.set(path, e.hash, e.md5);
     }
 
     private static void download(Local local, Remote remote, StateStore state, String path) throws IOException {
         Entry r = remote.entry(path);
         File tmp = local.tempFile(path);
         remote.download(r, tmp);
-        local.finishDownload(tmp, path, r.md5, r.mtimeMs);
-        state.set(path, r.md5);
+        Entry e = local.finishDownload(tmp, path, r);
+        state.set(path, e.hash, e.md5);
     }
 }

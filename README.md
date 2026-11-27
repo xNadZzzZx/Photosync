@@ -8,27 +8,28 @@ local folder, in both directions, in the background.
  Windows folder  ⇄  Google Drive: PhotoSync/Camera  ⇄  Phone: DCIM/Camera
 ```
 
-## How it decides what to do (MD5)
+## How it decides what to do (SHA-256)
 
-Each run, the app reads the MD5 of every local file and the MD5 that Google
-Drive stores for every file in the Drive folder (Drive already keeps one, so
-nothing has to be downloaded just to compare). It also remembers the MD5 each
-file had **the last time it was in sync**. That memory is how it can tell
-"you deleted it here" apart from "it's new over there".
+Each run, the app computes the **SHA-256** fingerprint of every local file and reads the SHA-256
+that Google Drive already stores for every file in the Drive folder, so nothing has to be
+downloaded just to compare. It also remembers each file's fingerprint from **the last time it was
+in sync**. That memory is how it can tell "you deleted it here" apart from "it's new over there".
 
 | Phone/PC | Drive | Last sync | Result |
 |---|---|---|---|
-| same MD5 | same MD5 | – | nothing to do (never copied twice) |
+| same SHA-256 | same SHA-256 | – | nothing to do (never copied twice) |
 | changed | unchanged | known | upload |
 | unchanged | changed | known | download |
 | changed | changed | known | **keep both**: yours is renamed `name (conflict DEVICE date).jpg` |
 | present | missing | known, unchanged | it was deleted elsewhere → delete here (to trash) |
 | missing | present | known, unchanged | you deleted it → delete on Drive (to Drive trash) |
 | new | – | – | upload / download |
-| renamed or moved | | | detected by equal MD5 → renamed on the other side, **no re-upload** |
+| renamed or moved | | | detected by identical content → renamed on the other side, **no re-upload** |
 
-Uploads and downloads are checked against MD5 afterwards. A file that doesn't
-match is not saved.
+Every upload and download is checked afterwards, and a file that doesn't match is not saved.
+If Drive ever leaves out a file's SHA-256, that one file is compared by MD5 instead, which
+Drive always provides. Hashing only happens for new or changed files. Unchanged files are
+recognised by size and date from a cache.
 
 ## Safety nets
 
@@ -131,7 +132,7 @@ By default it syncs only on Wi-Fi. Tap **Sync now** any time.
 
 1. Set up the **phone first** and let it fill the empty Drive folder.
 2. Then set up the PC with an **empty** PC folder. It downloads everything.
-3. If both sides already have the same photos, that's fine too. Identical MD5s are just recorded, not copied.
+3. If both sides already have the same photos, that's fine too. Identical files are just recorded, not copied.
    Files with the same name but different content become "conflict" pairs (both kept), so check the preview first.
 
 ## Good to know

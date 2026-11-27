@@ -25,15 +25,20 @@ public class LocalFolder implements Sync.Local {
                 || n.equals("thumbs.db") || n.equals("desktop.ini");
     }
 
-    public static String md5(File f) throws IOException {
+    /** SHA-256 and MD5 in one read of the file: {sha256, md5}. */
+    public static String[] hash(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
-            MessageDigest md = MessageDigest.getInstance("MD5");
+            MessageDigest sha = MessageDigest.getInstance("SHA-256"), md = MessageDigest.getInstance("MD5");
             byte[] buf = new byte[1 << 20];
-            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
-            StringBuilder sb = new StringBuilder();
-            for (byte b : md.digest()) sb.append(String.format("%02x", b));
-            return sb.toString();
+            for (int n; (n = in.read(buf)) > 0; ) { sha.update(buf, 0, n); md.update(buf, 0, n); }
+            return new String[]{hex(sha.digest()), hex(md.digest())};
         } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) sb.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));
+        return sb.toString();
     }
 
     @Override public Map<String, Sync.Entry> scan() throws IOException {
@@ -54,9 +59,9 @@ public class LocalFolder implements Sync.Local {
             if (f.isDirectory()) { walk(f, rel + "/"); continue; }
             try {
                 long size = f.length(), mt = f.lastModified();
-                String m = state.cachedMd5(rel, size, mt);
-                if (m == null) { m = md5(f); state.cacheMd5(rel, size, mt, m); }
-                entries.put(rel, new Sync.Entry(m, size, mt, null));
+                String[] h = state.cachedHash(rel, size, mt);
+                if (h == null) { h = hash(f); state.cacheHash(rel, size, mt, h[0], h[1]); }
+                entries.put(rel, new Sync.Entry(h[0], size, mt, null, h[1]));
             } catch (IOException ignored) { /* being written; next run */ }
         }
     }
@@ -71,16 +76,21 @@ public class LocalFolder implements Sync.Local {
         return t;
     }
 
-    @Override public void finishDownload(File tmp, String path, String md5, long mtimeMs) throws IOException {
-        String got = md5(tmp);
-        if (!got.equals(md5)) { tmp.delete(); throw new IOException("MD5 mismatch after download"); }
-        if (mtimeMs > 0) tmp.setLastModified(mtimeMs);
+    @Override public Sync.Entry finishDownload(File tmp, String path, Sync.Entry remote) throws IOException {
+        String[] h = hash(tmp);
+        if (!Sync.sameContent(new Sync.Entry(h[0], 0, 0, null, h[1]), remote)) {
+            tmp.delete();
+            throw new IOException("hash mismatch after download");
+        }
+        if (remote.mtimeMs > 0) tmp.setLastModified(remote.mtimeMs);
         File dest = file(path);
         if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + dest);
         if (!tmp.renameTo(dest)) throw new IOException("Cannot write " + dest);
-        state.cacheMd5(path, dest.length(), dest.lastModified(), md5);
-        entries.put(path, new Sync.Entry(md5, dest.length(), dest.lastModified(), null));
+        state.cacheHash(path, dest.length(), dest.lastModified(), h[0], h[1]);
+        Sync.Entry e = new Sync.Entry(h[0], dest.length(), dest.lastModified(), null, h[1]);
+        entries.put(path, e);
         changed(dest);
+        return e;
     }
 
     @Override public void move(String src, String dst) throws IOException {
@@ -88,8 +98,8 @@ public class LocalFolder implements Sync.Local {
         mkdirs(d.getParentFile());
         if (!s.renameTo(d)) throw new IOException("Cannot move " + src + " to " + dst);
         Sync.Entry e = entries.remove(src);
-        state.cacheMd5(dst, d.length(), d.lastModified(), e.md5);
-        entries.put(dst, new Sync.Entry(e.md5, d.length(), d.lastModified(), null));
+        state.cacheHash(dst, d.length(), d.lastModified(), e.hash, e.md5);
+        entries.put(dst, new Sync.Entry(e.hash, d.length(), d.lastModified(), null, e.md5));
         changed(s, d);
     }
 

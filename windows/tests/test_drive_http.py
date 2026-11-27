@@ -31,6 +31,8 @@ def meta(fid):
     m = {"id": fid, "name": f["name"], "mimeType": f["mimeType"], "modifiedTime": f["modifiedTime"]}
     if f["mimeType"] != D.FOLDER:
         m.update(md5Checksum=hashlib.md5(f["data"]).hexdigest(), size=str(len(f["data"])))
+        if not f["name"].startswith("nosha"):    # simulate Drive leaving SHA-256 out
+            m["sha256Checksum"] = hashlib.sha256(f["data"]).hexdigest()
     return m
 
 
@@ -121,18 +123,28 @@ class DriveHttpTest(unittest.TestCase):
             os.makedirs(os.path.join(pc, "Trip")); os.makedirs(phone)
             with open(os.path.join(pc, "Trip", "IMG_1.jpg"), "wb") as f: f.write(b"x" * 300_000)
             with open(os.path.join(phone, "IMG_2.jpg"), "wb") as f: f.write(b"phone pic")
+            with open(os.path.join(phone, "nosha.jpg"), "wb") as f: f.write(b"md5 only")
 
             def sync(root, name):
                 st = State(os.path.join(base, name + ".db"))
                 lf = LocalFS(root, st); dr = D.Drive(FakeAuth(), "PhotoSync/Camera")
-                return execute(plan(lf.scan(), dr.list_all(), st.all()), lf, dr, st, name, "x", lambda m: None)
+                return execute(plan(lf.scan(), dr.list_all(), st.all(), st.md5s()), lf, dr, st, name, "x", lambda m: None)
 
             self.assertEqual(sync(pc, "pc").get("upload"), 1)
             c = sync(phone, "phone")
-            self.assertEqual((c.get("upload"), c.get("download"), c.get("errors")), (1, 1, None))
-            self.assertEqual(sync(pc, "pc").get("download"), 1)
+            self.assertEqual((c.get("upload"), c.get("download"), c.get("errors")), (2, 1, None))
+            self.assertEqual(sync(pc, "pc").get("download"), 2)
+            self.assertEqual(sync(phone, "phone"), {})      # nothing left to do, incl. the MD5-only file
+            self.assertEqual(sync(pc, "pc"), {})
             with open(os.path.join(phone, "Trip", "IMG_1.jpg"), "rb") as f:
                 self.assertEqual(f.read(), b"x" * 300_000)
+            # MD5-only file renamed on the phone -> still a move, then deleted on the PC
+            os.rename(os.path.join(phone, "nosha.jpg"), os.path.join(phone, "nosha-renamed.jpg"))
+            self.assertEqual(sync(phone, "phone"), {"move_remote": 1})
+            self.assertEqual(sync(pc, "pc"), {"move_local": 1})
+            os.remove(os.path.join(pc, "nosha-renamed.jpg"))
+            self.assertEqual(sync(pc, "pc"), {"delete_remote": 1})
+            self.assertEqual(sync(phone, "phone"), {"delete_local": 1})
             # rename on phone -> Drive move, then PC follows
             os.rename(os.path.join(phone, "IMG_2.jpg"), os.path.join(phone, "Trip", "renamed.jpg"))
             self.assertEqual(sync(phone, "phone").get("move_remote"), 1)

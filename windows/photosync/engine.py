@@ -1,13 +1,17 @@
 """Two-way sync planner and executor.
 
-Every file is identified by its MD5. The state database remembers the MD5 of
-each file at the moment it was last in sync, which is how we tell
+Every file is identified by its SHA-256 hash. The state database remembers the
+hash of each file at the moment it was last in sync, which is how we tell
 "deleted here" apart from "new over there", and "edited here" apart from
 "edited over there".
 
-    L = MD5 of the local file (None = missing)
-    R = MD5 of the Drive file (None = missing)
-    S = MD5 recorded at last sync (None = never synced)
+    L = SHA-256 of the local file (None = missing)
+    R = SHA-256 of the Drive file (None = missing)
+    S = SHA-256 recorded at last sync (None = never synced)
+
+Google Drive reports a SHA-256 for every uploaded file. If it ever leaves one
+out, the Drive file's hash is "md5:<md5>" and is matched against the local
+file's MD5 instead (see reconcile).
 
 The same rules are implemented in the Android app (SyncPlanner.java).
 """
@@ -20,10 +24,30 @@ from typing import Callable, Optional
 
 @dataclass
 class Entry:
-    md5: str
+    hash: str                   # SHA-256 hex, or "md5:<hex>" for a Drive file without SHA-256
     size: int = 0
     mtime: float = 0.0          # seconds since epoch
     id: Optional[str] = None    # Drive file id (remote entries only)
+    md5: Optional[str] = None   # kept for the fallback check
+
+
+def same_content(local: Entry, remote: Entry) -> bool:
+    if remote.hash.startswith("md5:"):
+        return local.md5 is not None and local.md5 == remote.hash[4:]
+    return local.hash == remote.hash
+
+
+def reconcile(local: dict, remote: dict, state: dict, state_md5: dict) -> None:
+    """Give MD5-only Drive files a SHA-256 when their content is known: from the
+    local file at the same path, or from the last sync (also covers files that
+    were since deleted or renamed locally)."""
+    for p, r in list(remote.items()):
+        if not r.hash.startswith("md5:"):
+            continue
+        if p in local and same_content(local[p], r):
+            r.hash = local[p].hash
+        elif p in state and state_md5.get(p) == r.hash[4:]:
+            r.hash = state[p]
 
 
 @dataclass
@@ -48,16 +72,17 @@ KINDS = (
 
 
 def plan(local: dict[str, Entry], remote: dict[str, Entry],
-         state: dict[str, str]) -> list[Action]:
+         state: dict[str, str], state_md5: Optional[dict] = None) -> list[Action]:
+    reconcile(local, remote, state, state_md5 or {})
     actions: list[Action] = []
     for p in sorted(set(local) | set(remote) | set(state)):
-        L = local[p].md5 if p in local else None
-        R = remote[p].md5 if p in remote else None
+        L = local[p].hash if p in local else None
+        R = remote[p].hash if p in remote else None
         S = state.get(p)
         if L and R:
             if L == R:
                 if S != L:
-                    actions.append(Action("record", p, reason="same MD5"))
+                    actions.append(Action("record", p, reason="same SHA-256"))
             elif S is None:
                 actions.append(Action("conflict", p, reason="different on both, never synced"))
             elif L == S:
@@ -87,32 +112,33 @@ def plan(local: dict[str, Entry], remote: dict[str, Entry],
 
 def _detect_moves(actions: list[Action], local: dict[str, Entry],
                   remote: dict[str, Entry]) -> list[Action]:
-    """A rename shows up as delete + new with the same MD5. Turn those pairs
-    into a move so the file is not transferred again."""
+    """A rename shows up as delete + new with the same content. Turn those pairs
+    into a move so the file is not transferred again. Candidates are looked up
+    by MD5 (every file has one) and confirmed with SHA-256 when Drive has it."""
     out = list(actions)
 
-    def pair(del_kind: str, new_kind: str, new_side: dict[str, Entry],
-             old_side: dict[str, Entry], move_kind: str):
+    def pair(del_kind, new_kind, new_reason, move_kind, old_side, new_side, confirm):
         dels: dict[str, list[int]] = {}
         for i, a in enumerate(out):
-            if a.kind == del_kind:
+            if a.kind == del_kind and old_side[a.path].md5:
                 dels.setdefault(old_side[a.path].md5, []).append(i)
         for i, a in enumerate(out):
-            if a.kind != new_kind or a.path not in new_side:
+            if a.kind != new_kind or a.reason != new_reason:
                 continue
-            if a.reason not in ("new local file", "new on Drive"):
-                continue
-            md5 = new_side[a.path].md5
-            if dels.get(md5):
-                j = dels[md5].pop(0)
-                src = out[j].path
-                out[j] = Action("_drop", src)
-                out[i] = Action(move_kind, src, dest=a.path, reason="renamed/moved (same MD5)")
+            new = new_side[a.path]
+            for j in dels.get(new.md5, []):
+                if out[j].kind == del_kind and confirm(old_side[out[j].path], new):
+                    src = out[j].path
+                    out[j] = Action("_drop", src)
+                    out[i] = Action(move_kind, src, dest=a.path, reason="renamed/moved (same content)")
+                    break
 
-    # Moved locally: Drive still has old path (delete_remote), local has new path (upload)
-    pair("delete_remote", "upload", local, remote, "move_remote")
-    # Moved on Drive: local still has old path (delete_local), Drive has new path (download)
-    pair("delete_local", "download", remote, local, "move_local")
+    # Moved locally: Drive still has the old path, the PC/phone has the new one
+    pair("delete_remote", "upload", "new local file", "move_remote", remote, local,
+         lambda old_remote, new_local: same_content(new_local, old_remote))
+    # Moved on Drive: the PC/phone still has the old path, Drive has the new one
+    pair("delete_local", "download", "new on Drive", "move_local", local, remote,
+         lambda old_local, new_remote: same_content(old_local, new_remote))
     return [a for a in out if a.kind != "_drop"]
 
 
@@ -138,24 +164,33 @@ def check_safety(actions: list[Action], tracked: int, max_deletes: int,
 def execute(actions: list[Action], local, remote, state, device: str,
             stamp: str, log: Callable[[str], None] = print) -> dict[str, int]:
     """Apply actions. `local`/`remote` follow the LocalFS / Remote interfaces;
-    state is updated after every successful step so an interruption is safe."""
+    state is updated after every successful step so an interruption is safe.
+    The state stores the local file's SHA-256 and MD5."""
     counts: dict[str, int] = {}
+
+    def upload(path):
+        e = local.entry(path)
+        r = remote.upload(local.abspath(path), path, e.mtime)
+        if not same_content(e, r):
+            raise IOError("hash mismatch after upload")
+        state.set(path, e.hash, e.md5)
+
+    def download(path):
+        r = remote.entry(path)
+        tmp = local.temp_path(path)
+        remote.download(r, tmp)
+        e = local.finish_download(tmp, path, r)
+        state.set(path, e.hash, e.md5)
+
     for a in actions:
         try:
             if a.kind == "record":
-                state.set(a.path, local.entry(a.path).md5)
-            elif a.kind == "upload":
                 e = local.entry(a.path)
-                r = remote.upload(local.abspath(a.path), a.path, e.mtime)
-                if r.md5 != e.md5:
-                    raise IOError(f"MD5 mismatch after upload ({r.md5} != {e.md5})")
-                state.set(a.path, e.md5)
+                state.set(a.path, e.hash, e.md5)
+            elif a.kind == "upload":
+                upload(a.path)
             elif a.kind == "download":
-                r = remote.entry(a.path)
-                tmp = local.temp_path(a.path)
-                remote.download(r, tmp)
-                local.finish_download(tmp, a.path, r.md5, r.mtime)
-                state.set(a.path, r.md5)
+                download(a.path)
             elif a.kind == "delete_local":
                 local.trash(a.path)
                 state.remove(a.path)
@@ -163,28 +198,20 @@ def execute(actions: list[Action], local, remote, state, device: str,
                 remote.trash(a.path)
                 state.remove(a.path)
             elif a.kind == "move_local":
-                md5 = local.entry(a.path).md5
+                e = local.entry(a.path)
                 local.move(a.path, a.dest)
                 state.remove(a.path)
-                state.set(a.dest, md5)
+                state.set(a.dest, e.hash, e.md5)
             elif a.kind == "move_remote":
-                md5 = remote.entry(a.path).md5
                 remote.move(a.path, a.dest)
                 state.remove(a.path)
-                state.set(a.dest, md5)
+                e = local.entry(a.dest)
+                state.set(a.dest, e.hash, e.md5)
             elif a.kind == "conflict":
                 new = conflict_name(a.path, device, stamp)
                 local.move(a.path, new)
-                e = local.entry(new)
-                r = remote.upload(local.abspath(new), new, e.mtime)
-                if r.md5 != e.md5:
-                    raise IOError("MD5 mismatch after conflict upload")
-                state.set(new, e.md5)
-                r = remote.entry(a.path)
-                tmp = local.temp_path(a.path)
-                remote.download(r, tmp)
-                local.finish_download(tmp, a.path, r.md5, r.mtime)
-                state.set(a.path, r.md5)
+                upload(new)
+                download(a.path)
             elif a.kind == "forget":
                 state.remove(a.path)
             counts[a.kind] = counts.get(a.kind, 0) + 1
