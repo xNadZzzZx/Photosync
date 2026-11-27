@@ -1,0 +1,17 @@
+# secrets - never commit
+client_secret*.json
+token.json
+*.jks
+*.keystore
+signing.properties
+
+# build output
+__pycache__/
+build/
+dist/
+*.spec
+.gradle/
+android/app/build/
+android/local.properties
+.idea/
+*.iml

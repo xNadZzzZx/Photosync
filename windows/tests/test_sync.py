@@ -1,0 +1,225 @@
+"""Simulates a PC and a phone syncing through one (fake) Google Drive folder."""
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from photosync.engine import Entry, plan, execute, check_safety, MassDeleteError  # noqa: E402
+from photosync.localfs import LocalFS  # noqa: E402
+from photosync.state import State  # noqa: E402
+
+
+class FakeDrive:
+    def __init__(self):
+        self.files = {}      # rel -> bytes
+        self.entries = {}
+        self.uploads = 0
+        self.downloads = 0
+        self.trashed = []
+        self.n = 0
+
+    def _e(self, rel):
+        self.n += 1
+        b = self.files[rel]
+        return Entry(hashlib.md5(b).hexdigest(), len(b), 1000.0 + self.n, f"id{self.n}")
+
+    def list_all(self):
+        self.entries = {p: self.entries.get(p) or self._e(p) for p in self.files}
+        return dict(self.entries)
+
+    def entry(self, rel):
+        return self.entries[rel]
+
+    def upload(self, path, rel, mtime):
+        self.uploads += 1
+        with open(path, "rb") as f:
+            self.files[rel] = f.read()
+        self.entries[rel] = self._e(rel)
+        return self.entries[rel]
+
+    def download(self, e, tmp):
+        self.downloads += 1
+        rel = next(p for p, x in self.entries.items() if x.id == e.id)
+        with open(tmp, "wb") as f:
+            f.write(self.files[rel])
+
+    def trash(self, rel):
+        self.trashed.append(rel)
+        del self.files[rel]
+        del self.entries[rel]
+
+    def move(self, src, dst):
+        self.files[dst] = self.files.pop(src)
+        self.entries[dst] = self.entries.pop(src)
+
+
+class Device:
+    def __init__(self, base, name, drive):
+        self.root = os.path.join(base, name)
+        os.makedirs(self.root)
+        self.name = name
+        self.state = State(os.path.join(base, name + ".db"))
+        self.drive = drive
+        self.log = []
+
+    def write(self, rel, data):
+        p = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        st = os.stat(p)  # make sure the MD5 cache sees the change
+        os.utime(p, ns=(st.st_mtime_ns + 1_000_000_000, st.st_mtime_ns + 1_000_000_000))
+
+    def read(self, rel):
+        with open(os.path.join(self.root, *rel.split("/")), "rb") as f:
+            return f.read()
+
+    def files(self):
+        out = set()
+        for d, _, fs in os.walk(self.root):
+            if ".photosync-trash" in d:
+                continue
+            for f in fs:
+                out.add(os.path.relpath(os.path.join(d, f), self.root).replace(os.sep, "/"))
+        return out
+
+    def sync(self, safety=True):
+        local = LocalFS(self.root, self.state)
+        L, R, S = local.scan(), self.drive.list_all(), self.state.all()
+        actions = plan(L, R, S)
+        if safety:
+            check_safety(actions, max(len(S), 1), 20, 0.25)
+        return execute(actions, local, self.drive, self.state, self.name, "20261127-1100", self.log.append)
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp()
+        self.drive = FakeDrive()
+        self.pc = Device(self.base, "pc", self.drive)
+        self.phone = Device(self.base, "phone", self.drive)
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def both(self):
+        self.pc.sync(); self.phone.sync(); self.pc.sync()
+
+    def test_new_files_reach_every_device(self):
+        self.phone.write("IMG_1.jpg", b"one")
+        self.pc.write("Holiday/IMG_2.jpg", b"two")
+        self.both()
+        self.assertEqual(self.pc.files(), {"IMG_1.jpg", "Holiday/IMG_2.jpg"})
+        self.assertEqual(self.phone.files(), self.pc.files())
+
+    def test_identical_files_on_both_sides_are_not_copied_again(self):
+        for d in (self.pc, self.phone):
+            d.write("IMG_1.jpg", b"same picture")
+        self.pc.sync()          # uploads once
+        self.phone.sync()       # MD5 matches Drive -> just recorded
+        self.assertEqual(self.drive.uploads, 1)
+        self.assertEqual(self.drive.downloads, 0)
+        self.assertEqual(self.phone.files(), {"IMG_1.jpg"})
+
+    def test_second_run_does_nothing(self):
+        self.pc.write("a.jpg", b"a")
+        self.both()
+        up, down = self.drive.uploads, self.drive.downloads
+        self.both()
+        self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
+
+    def test_delete_on_phone_deletes_on_pc(self):
+        self.phone.write("a.jpg", b"a"); self.phone.write("b.jpg", b"b")
+        self.phone.write("c.jpg", b"c"); self.phone.write("d.jpg", b"d")
+        self.both()
+        os.remove(os.path.join(self.phone.root, "a.jpg"))
+        self.both()
+        self.assertEqual(self.pc.files(), {"b.jpg", "c.jpg", "d.jpg"})
+        self.assertIn("a.jpg", self.drive.trashed)
+
+    def test_delete_on_pc_deletes_on_phone(self):
+        for n in "abcd":
+            self.pc.write(f"{n}.jpg", n.encode())
+        self.both()
+        os.remove(os.path.join(self.pc.root, "b.jpg"))
+        self.both()
+        self.assertEqual(self.phone.files(), {"a.jpg", "c.jpg", "d.jpg"})
+
+    def test_edit_propagates(self):
+        self.pc.write("a.jpg", b"v1")
+        self.both()
+        self.phone.write("a.jpg", b"v2 edited")
+        self.both()
+        self.assertEqual(self.pc.read("a.jpg"), b"v2 edited")
+
+    def test_edit_on_both_keeps_both(self):
+        self.pc.write("a.jpg", b"v1")
+        self.both()
+        self.pc.write("a.jpg", b"pc edit")
+        self.phone.write("a.jpg", b"phone edit")
+        self.pc.sync(); self.phone.sync(); self.pc.sync()
+        files = self.phone.files()
+        self.assertEqual(len(files), 2)
+        self.assertEqual(self.phone.files(), self.pc.files())
+        contents = {self.phone.read(f) for f in files}
+        self.assertEqual(contents, {b"pc edit", b"phone edit"})
+
+    def test_rename_is_a_move_not_a_reupload(self):
+        self.pc.write("IMG_5.jpg", b"big photo")
+        for n in "wxyz":
+            self.pc.write(f"{n}.jpg", n.encode())
+        self.both()
+        up, down = self.drive.uploads, self.drive.downloads
+        os.makedirs(os.path.join(self.pc.root, "Album"))
+        os.rename(os.path.join(self.pc.root, "IMG_5.jpg"), os.path.join(self.pc.root, "Album", "IMG_5.jpg"))
+        self.both()
+        self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
+        self.assertIn("Album/IMG_5.jpg", self.phone.files())
+        self.assertNotIn("IMG_5.jpg", self.phone.files())
+
+    def test_mass_delete_is_blocked(self):
+        for i in range(40):
+            self.phone.write(f"{i}.jpg", str(i).encode())
+        self.both()
+        for i in range(40):
+            os.remove(os.path.join(self.phone.root, f"{i}.jpg"))
+        with self.assertRaises(MassDeleteError):
+            self.phone.sync()
+        self.assertEqual(len(self.drive.files), 40)
+
+    @unittest.skipIf(sys.platform == "win32", "Windows uses the Recycle Bin")
+    def test_deleted_files_go_to_trash_not_gone(self):
+        for n in "abcd":
+            self.pc.write(f"{n}.jpg", n.encode())
+        self.both()
+        os.remove(os.path.join(self.pc.root, "a.jpg"))
+        self.both()
+        trash = os.path.join(self.phone.root, ".photosync-trash")
+        found = [f for _, _, fs in os.walk(trash) for f in fs]
+        self.assertEqual(found, ["a.jpg"])
+
+    def test_plan_table(self):
+        e = lambda m: Entry(m)
+        cases = [
+            ({"p": e("1")}, {"p": e("1")}, {}, "record"),
+            ({"p": e("1")}, {"p": e("2")}, {}, "conflict"),
+            ({"p": e("1")}, {"p": e("2")}, {"p": "1"}, "download"),
+            ({"p": e("2")}, {"p": e("1")}, {"p": "1"}, "upload"),
+            ({"p": e("2")}, {"p": e("3")}, {"p": "1"}, "conflict"),
+            ({"p": e("1")}, {}, {}, "upload"),
+            ({"p": e("1")}, {}, {"p": "1"}, "delete_local"),
+            ({"p": e("2")}, {}, {"p": "1"}, "upload"),
+            ({}, {"p": e("1")}, {}, "download"),
+            ({}, {"p": e("1")}, {"p": "1"}, "delete_remote"),
+            ({}, {"p": e("2")}, {"p": "1"}, "download"),
+            ({}, {}, {"p": "1"}, "forget"),
+        ]
+        for L, R, S, want in cases:
+            self.assertEqual([a.kind for a in plan(L, R, S)], [want], (L, R, S))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

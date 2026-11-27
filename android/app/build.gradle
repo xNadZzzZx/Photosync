@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The release key comes from GitHub Secrets (see README). Without it, the build
+// falls back to a throwaway debug key, and Google sign-in won't accept that build.
+def keystorePath = System.getenv('PHOTOSYNC_KEYSTORE')
+
+android {
+    namespace 'dev.photosync.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.photosync.app'
+        minSdk 30          // Android 11+
+        targetSdk 35
+        versionCode Integer.parseInt(System.getenv('PHOTOSYNC_VERSION_CODE') ?: '1')
+        versionName System.getenv('PHOTOSYNC_VERSION') ?: '1.0-dev'
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('PHOTOSYNC_KEYSTORE_PASSWORD')
+                keyAlias 'photosync'
+                keyPassword System.getenv('PHOTOSYNC_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystorePath ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.work:work-runtime:2.9.1'
+    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+}

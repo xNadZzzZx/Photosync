@@ -1,0 +1,32 @@
+name: Create signing key
+
+# Run this ONCE (Actions tab -> Create signing key -> Run workflow).
+# It makes the key the Android app is signed with. Download the
+# "signing-key" result within 24 hours and follow README step 2.
+on:
+  workflow_dispatch:
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Generate key
+        run: |
+          PW=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)
+          keytool -genkeypair -keystore photosync.jks -alias photosync -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass "$PW" -keypass "$PW" -dname "CN=PhotoSync"
+          mkdir out
+          cp photosync.jks out/photosync-BACKUP.jks
+          base64 -w0 photosync.jks > out/1-PHOTOSYNC_KEYSTORE_BASE64.txt
+          printf '%s' "$PW" > out/2-PHOTOSYNC_KEYSTORE_PASSWORD.txt
+          keytool -list -v -keystore photosync.jks -storepass "$PW" -alias photosync | grep 'SHA1:' | awk '{print $2}' > out/3-SHA1-for-Google-Cloud.txt
+          echo "Key created. Download the 'signing-key' result below the run summary."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key
+          path: out/
+          retention-days: 1

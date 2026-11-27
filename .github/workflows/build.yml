@@ -1,0 +1,107 @@
+name: Build
+
+# Runs on every push. Pushing a tag like v1.0.1 also publishes a Release
+# with PhotoSync-Windows.zip and PhotoSync.apk to download.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test sync engine and Drive client
+        working-directory: windows
+        run: |
+          python tests/test_sync.py
+          python tests/test_drive_http.py
+      - name: Build photosync.exe and photosync-background.exe
+        working-directory: windows
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --name photosync cli.py
+          pyinstaller --onefile --noconsole --name photosync-background cli.py
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory PhotoSync-Windows | Out-Null
+          Copy-Item windows/dist/*.exe PhotoSync-Windows/
+          Copy-Item README.md PhotoSync-Windows/
+          Compress-Archive PhotoSync-Windows/* PhotoSync-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoSync-Windows
+          path: PhotoSync-Windows.zip
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test sync engine (Java)
+        run: |
+          mkdir -p /tmp/t
+          javac -d /tmp/t android/app/src/main/java/dev/photosync/app/core/*.java android/app/src/test/java/dev/photosync/app/core/SyncSimulation.java
+          java -cp /tmp/t dev.photosync.app.core.SyncSimulation
+      - name: Load signing key from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.PHOTOSYNC_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/photosync.jks"
+            echo "PHOTOSYNC_KEYSTORE=$RUNNER_TEMP/photosync.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key yet. Run the 'Create signing key' workflow and add the secrets (README, step 2). This APK uses a throwaway key and Google sign-in will not work with it."
+          fi
+      - name: Build APK
+        working-directory: android
+        env:
+          PHOTOSYNC_KEYSTORE_PASSWORD: ${{ secrets.PHOTOSYNC_KEYSTORE_PASSWORD }}
+          PHOTOSYNC_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
+          PHOTOSYNC_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../PhotoSync.apk
+      - name: Show the SHA-1 to enter in Google Cloud
+        env:
+          PHOTOSYNC_KEYSTORE_PASSWORD: ${{ secrets.PHOTOSYNC_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$PHOTOSYNC_KEYSTORE" ]; then
+            SHA1=$(keytool -list -v -keystore "$PHOTOSYNC_KEYSTORE" -storepass "$PHOTOSYNC_KEYSTORE_PASSWORD" -alias photosync | grep 'SHA1:' | awk '{print $2}')
+            echo "SHA-1 for the Android OAuth client: $SHA1"
+            echo "### Android signing SHA-1: \`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoSync-Android
+          path: PhotoSync.apk
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            PhotoSync-Windows.zip
+            PhotoSync.apk
