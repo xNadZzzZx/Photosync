@@ -107,17 +107,20 @@ GitHub makes and keeps that key for you.
 
 Open **Releases** on the right side of the repository page. **Latest build (main)** always has the
 newest version. Download:
-- `PhotoSync-Windows.zip`
-- `PhotoSync.apk`
+- `PhotoSync-x.y.z.exe` for the PC (e.g. `PhotoSync-1.4.9.exe`)
+- `PhotoSync-x.y.z.apk` for the phone
+
+The version number in the file name also shows in the apps (phone: bottom of the side menu; PC: at the top of its window).
 
 > Anything built **before** you added the secrets in step 2 uses a throwaway key, and its phone
 > sign-in won't work. Re-run the newest **Build** (Actions → Build → Re-run all jobs), or ask for a new release.
 
 ## Step 4 – Windows
 
-1. Unzip `PhotoSync-Windows.zip` to a permanent place, for example `C:\PhotoSync`. Startup runs it from there.
-2. Double-click **`photosync.exe`**. If Windows SmartScreen warns about an unknown app, choose
+1. Double-click **`PhotoSync-x.y.z.exe`**. If Windows SmartScreen warns about an unknown app, choose
    **More info → Run anyway**. The app is yours and isn't code-signed.
+2. The first time, it installs a copy of itself into `%LOCALAPPDATA%\PhotoSync\bin`, so you can delete the downloaded file afterwards.
+   To update later, just open the newer `PhotoSync-x.y.z.exe`, which replaces the old copy.
 3. It asks, step by step:
    - the PC folder to sync, for example `D:\Photos\PhotoSync`;
    - **Google Drive?** If yes: the Google JSON from step 1.4 (drag it into the window) and the Drive
@@ -128,7 +131,8 @@ newest version. Download:
    After that you see a preview, and you answer **Y** to start background sync.
 4. From then on it runs hidden, starts at every login, and syncs every 5 minutes.
 
-Commands, run in a terminal in that folder:
+When PhotoSync is set up, opening it shows a menu: Sync now, Preview, Status, Settings, Start/Stop background sync.
+In a terminal you can also run commands (with the installed copy, or the downloaded exe):
 
 | Command | What it does |
 |---|---|
@@ -146,7 +150,7 @@ The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval,
 
 ## Step 5 – Android (Samsung)
 
-1. Copy `PhotoSync.apk` to the phone (or download it there from the Release page) and open it.
+1. Copy `PhotoSync-x.y.z.apk` to the phone (or download it there from the Release page) and open it.
    Allow **Install unknown apps** for your browser or file manager when the phone asks.
 2. Open **PhotoSync** and tap **Allow access**. It needs "All files access" to show, move and sync your photos.
 3. Tap **⋮ → Sync and settings**:
@@ -158,17 +162,23 @@ The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval,
    5. **Save and turn on background sync.**
 4. **Important on Samsung:** go to **Settings → Apps → PhotoSync → Battery → Unrestricted**,
    or Samsung may stop the background sync.
-5. To update later, install the newer `PhotoSync.apk` over the old one. Settings are kept.
+5. To update later, install the newer `PhotoSync-x.y.z.apk` over the old one. Settings are kept.
+   (This only works once the signing key from step 2 is set up; before that each build has a different key
+   and Android refuses to install it over the old one. Uninstall the old app once, then install.)
 
 ### Using the gallery
 
-- **Pictures:** everything, newest first, grouped by day. Pinch to change the size.
-- **Albums:** one per folder, Camera first. Tap one to open it.
-- **Tap** a photo to view it: swipe for the next one, pinch or double-tap to zoom, tap ▶ to play a video.
-  The buttons at the bottom are Share, Details, Move and Delete.
-- **Long-press** to select several items, then **All / Share / Move / Delete**. **Move → + New album**
-  creates an album (a new folder in Pictures).
-- **⋮ → Recycle bin:** restore or delete for good. Items are removed automatically after 30 days.
+- **☰** (top left) shows or hides the side menu: **Pictures, Videos, Favourites, Recent, Albums,
+  Hidden albums, Recycle bin, Sync and settings**. At the bottom you see the sync status and the version.
+  On a tablet the menu sits next to your photos; on a phone it slides over them.
+- **Size:** pinch the grid, or **⋮ → View size…** (6 sizes, for pictures and albums separately; remembered).
+- **Scroll bar:** appears on the right while scrolling and fades away. Drag it to jump; a bubble shows the date.
+- **Albums:** one per folder. Long-press an album to **rename, hide or delete** it. **⋮ → Sort albums…**
+- **🔍** searches file and album names.
+- **Viewer:** swipe, pinch or double-tap to zoom, tap ▶ for videos. At the bottom: **♡ Favourite, Edit, Share,
+  Delete, ⋮** (Details, Rotate, Rename, Move/Copy to album, Set as wallpaper, Open with, Slideshow).
+- **Long-press** pictures to select several, then **All, Share, Delete, ⋮** (Move/Copy to album, Favourites).
+- **⋮ → Slideshow** plays the current list; tap to stop.
 - **⟳** syncs now. If **⋮** turns red, something needs attention; see Sync and settings.
 
 Deleting in PhotoSync moves the photo to its Recycle bin, and the next sync removes it from
