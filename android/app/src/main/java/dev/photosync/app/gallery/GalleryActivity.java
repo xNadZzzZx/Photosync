@@ -86,6 +86,8 @@ public class GalleryActivity extends GridScreen {
             go.setTextColor(Ui.ACCENT);
             box.addView(go);
             content.addView(box, new FrameLayout.LayoutParams(-1, -1));
+        } else if (!loaded) {
+            // first load still running: show nothing rather than "no pictures"
         } else if (all.isEmpty()) {
             content.addView(empty("No pictures or videos yet."), new FrameLayout.LayoutParams(-1, -1));
         } else {
@@ -101,8 +103,8 @@ public class GalleryActivity extends GridScreen {
         albums.clear();
         albums.addAll(MediaRepo.albums(fresh));
         if (albumsView.getAdapter() != null) albumsView.getAdapter().notifyDataSetChanged();
-        boolean wasEmpty = content.getChildCount() == 0 || !(content.getChildAt(0) instanceof RecyclerView);
-        if (wasEmpty || fresh.isEmpty()) render();
+        boolean showingGrid = content.getChildCount() > 0 && content.getChildAt(0) instanceof RecyclerView;
+        if (!showingGrid || fresh.isEmpty()) render();
     }
 
     @Override protected void normalBar() {

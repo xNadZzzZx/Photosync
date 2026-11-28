@@ -1,12 +1,26 @@
-# PhotoSync – two-way photo sync: Windows ⇄ Google Drive ⇄ Android
+# PhotoSync – two-way photo sync: Windows ⇄ Google Drive + Synology NAS ⇄ Android
 
-Two small apps you own: one for Windows and one for your Samsung phone. Both
-keep **one Google Drive folder** (default `PhotoSync/Camera`) in sync with a
-local folder, in both directions, in the background.
+Two apps you own:
+- **Android:** a gallery (Pictures, Albums, viewer, Recycle bin) with sync built in.
+- **Windows:** a background sync program.
+
+Both keep your photos in sync, in both directions and in the background, with
+**Google Drive**, your **Synology NAS** (over QuickConnect), or both. Each one is optional.
 
 ```
- Windows folder  ⇄  Google Drive: PhotoSync/Camera  ⇄  Phone: DCIM/Camera
+            ┌──────────── Google Drive: PhotoSync/ ────────────┐
+ Phone  ⇄  ┤                                                   ├  ⇄  Windows PC
+ (DCIM,     └──── Synology NAS: /photo/PhotoSync/ (QuickConnect)┘      (one folder)
+  Pictures)
 ```
+
+On the phone, all of **DCIM** and **Pictures** are synced by default. Every folder inside them
+is an **album** (Camera, Screenshots, WhatsApp Images…), and each album appears as a folder
+everywhere else, e.g. `PhotoSync/DCIM/Camera`. You can add more phone folders in the app.
+
+Each device syncs with Drive and with the NAS on its own, and keeps a separate sync history
+for each. A change on any device reaches all the others. If Google ever blocks access or
+is down, phone ⇄ NAS ⇄ PC keeps working.
 
 ## How it decides what to do (SHA-256)
 
@@ -33,7 +47,8 @@ recognised by size and date from a cache.
 
 ## Safety nets
 
-- Nothing is erased outright. On Windows, deleted files go to the **Recycle Bin**. On the phone, they go to
+- Nothing is erased outright. On the NAS, deleted files go to the shared folder's **Recycle Bin**
+  (turn it on, see step 1b) and are covered by your **Snapshots**. On Windows, deleted files go to the **Recycle Bin**. On the phone, they go to
   `Internal storage/PhotoSync-Trash/<date>/` (hidden from Gallery). On Drive, they go to **Drive Trash** (kept 30 days).
 - **Mass-delete guard:** if one run would delete more than 20 files *and* more than 25 % of
   everything, it stops and asks. This protects you if a folder is emptied by mistake or an SD card isn't mounted.
@@ -55,6 +70,20 @@ Both apps need permission to use *your* Google Drive. You create that permission
      "Google hasn't verified this app". Choose **Advanced → Go to PhotoSync**, which is normal for a personal app.
 4. **Clients → Create client → Desktop app**, name `PhotoSync Windows`. **Download the JSON** and keep it handy.
 5. The **Android** client comes in step 2.4, once you have its SHA-1.
+
+## Step 1b – Synology NAS (optional, about 5 minutes)
+
+In DSM (the NAS web page):
+1. **Control Panel → External Access → QuickConnect:** turn it on and note your **QuickConnect ID**.
+2. **Control Panel → Shared Folder:** pick or create the folder for photos (e.g. `photo`).
+   **Edit → Enable Recycle Bin.** Set up **Snapshot Replication** on it too, if your model has it.
+3. **Control Panel → User & Group → Create:** a user just for PhotoSync, e.g. `photosync`.
+   Give it **Read/Write** on that shared folder only. Under **Applications**, allow **File Station**.
+   If you use 2-step verification for that user, you enter the code once per device and the device is then remembered.
+4. Optional but faster at home: note the NAS's home address, e.g. `http://192.168.1.20:5000`
+   (Control Panel → Network). PhotoSync tries it first and uses QuickConnect when you're away.
+
+The apps use the folder `/photo/PhotoSync` by default. Use the same folder on the PC and the phone.
 
 ## Step 2 – Signing key for the phone app (once)
 
@@ -89,10 +118,14 @@ newest version. Download:
 1. Unzip `PhotoSync-Windows.zip` to a permanent place, for example `C:\PhotoSync`. Startup runs it from there.
 2. Double-click **`photosync.exe`**. If Windows SmartScreen warns about an unknown app, choose
    **More info → Run anyway**. The app is yours and isn't code-signed.
-3. It asks for:
-   - the Google JSON from step 1.4 (drag it into the window),
-   - the PC folder to sync, for example `D:\Photos\Phone`, and the Drive folder (keep `PhotoSync/Camera`).
-   Then a browser opens to sign in. After that you see a preview, and you answer **Y** to start background sync.
+3. It asks, step by step:
+   - the PC folder to sync, for example `D:\Photos\PhotoSync`;
+   - **Google Drive?** If yes: the Google JSON from step 1.4 (drag it into the window) and the Drive
+     folder (keep `PhotoSync`). Then a browser opens to sign in;
+   - **Synology NAS?** If yes: QuickConnect ID, optional home address, NAS user, password (stored
+     encrypted with Windows' own protection), the NAS folder, and a 2-step code if your NAS asks for one.
+
+   After that you see a preview, and you answer **Y** to start background sync.
 4. From then on it runs hidden, starts at every login, and syncs every 5 minutes.
 
 Commands, run in a terminal in that folder:
@@ -102,7 +135,7 @@ Commands, run in a terminal in that folder:
 | `photosync status` | Settings, whether background sync is running, and the last log lines |
 | `photosync sync` | Sync immediately |
 | `photosync sync --dry-run` | Show what would change, without changing anything |
-| `photosync setup` | Change folders or sign in again |
+| `photosync setup` | Change folders, Google Drive or NAS settings |
 | `photosync uninstall` | Stop background sync and remove it from startup (photos untouched) |
 | `photosync install` | Turn background sync back on |
 
@@ -115,27 +148,51 @@ The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval,
 
 1. Copy `PhotoSync.apk` to the phone (or download it there from the Release page) and open it.
    Allow **Install unknown apps** for your browser or file manager when the phone asks.
-2. In the app, in order:
-   1. **Allow access to all files.** This lets the app add and remove photos in DCIM.
-   2. **Sign in to Google Drive.** Pick your account and allow access.
-   3. Check the folders: phone `…/DCIM/Camera` and Drive `PhotoSync/Camera`, the same Drive folder as the PC.
-   4. **Preview first sync** and read the log at the bottom.
+2. Open **PhotoSync** and tap **Allow access**. It needs "All files access" to show, move and sync your photos.
+3. Tap **⋮ → Sync and settings**:
+   1. **Folders:** DCIM and Pictures are already there. **+ Add folder** adds any other folder.
+   2. **Google Drive:** tick it and tap **Sign in to Google Drive** (or untick it to use only the NAS).
+   3. **Synology NAS:** tick it, fill in QuickConnect ID, home address (optional), user, password,
+      folder, then tap **Connect to NAS**. If it asks for a 2-step code, type it and tap Connect again.
+   4. **Preview next sync** and read the log at the bottom.
    5. **Save and turn on background sync.**
-3. **Important on Samsung:** go to **Settings → Apps → PhotoSync → Battery → Unrestricted**,
+4. **Important on Samsung:** go to **Settings → Apps → PhotoSync → Battery → Unrestricted**,
    or Samsung may stop the background sync.
-4. To update later, install the newer `PhotoSync.apk` over the old one. Settings are kept.
+5. To update later, install the newer `PhotoSync.apk` over the old one. Settings are kept.
+
+### Using the gallery
+
+- **Pictures:** everything, newest first, grouped by day. Pinch to change the size.
+- **Albums:** one per folder, Camera first. Tap one to open it.
+- **Tap** a photo to view it: swipe for the next one, pinch or double-tap to zoom, tap ▶ to play a video.
+  The buttons at the bottom are Share, Details, Move and Delete.
+- **Long-press** to select several items, then **All / Share / Move / Delete**. **Move → + New album**
+  creates an album (a new folder in Pictures).
+- **⋮ → Recycle bin:** restore or delete for good. Items are removed automatically after 30 days.
+- **⟳** syncs now. If **⋮** turns red, something needs attention; see Sync and settings.
+
+Deleting in PhotoSync moves the photo to its Recycle bin, and the next sync removes it from
+Drive, the NAS and the PC (into their recycle bins). Restoring brings it back everywhere.
+Moving a photo to another album moves it everywhere without uploading it again.
 
 The phone syncs about every **15 minutes**, the shortest interval Android allows for background work.
-By default it syncs only on Wi-Fi. Tap **Sync now** any time.
+By default it syncs only on Wi-Fi.
 
 ## First sync – recommended order
 
-1. Set up the **phone first** and let it fill the empty Drive folder.
-2. Then set up the PC with an **empty** PC folder. It downloads everything.
+1. Set up the **phone first** and let it fill the empty Drive/NAS folder.
+   Do the first NAS sync **at home** with the home address set, because QuickConnect is much slower for a big first upload.
+2. Then set up the PC with an **empty** PC folder. It downloads everything, in the same
+   `DCIM/…` and `Pictures/…` folders as on the phone.
 3. If both sides already have the same photos, that's fine too. Identical files are just recorded, not copied.
    Files with the same name but different content become "conflict" pairs (both kept), so check the preview first.
 
 ## Good to know
+
+- On the PC, put new photos inside `DCIM\\…` or `Pictures\\…` (or another folder the phone syncs)
+  if you want them on the phone too. Other PC folders are synced with Drive and the NAS, but the phone leaves them alone.
+- The NAS doesn't store checksums, so the NAS computes an MD5 for each new file once (no download),
+  and the apps remember it.
 
 - Deleting in Samsung Gallery moves the photo to Gallery's own trash. PhotoSync sees it's gone and
   removes it on Drive and the PC (into their trash bins).
@@ -149,9 +206,11 @@ By default it syncs only on Wi-Fi. Tap **Sync now** any time.
 ## What's in this repository
 
 ```
-windows/              cli.py + photosync/ (engine, Drive client, local folder, state). Python, no extra packages.
-windows/tests/        sync simulations, run on every build
-android/              Android project (Java). The sync rules in app/src/main/java/dev/photosync/app/core/Sync.java
+windows/              cli.py + photosync/ (engine, Google Drive client, Synology client, local folder, state).
+                      Python, no extra packages.
+windows/tests/        sync simulations, a simulated Google Drive and a simulated Synology; run on every build
+android/              Android project (Java): gallery/ (the gallery screens), DriveClient, NasClient, SyncWorker.
+                      The sync rules in app/src/main/java/dev/photosync/app/core/Sync.java
                       match windows/photosync/engine.py one-to-one.
 .github/workflows/    build.yml (tests + .exe + .apk + Releases), create-signing-key.yml
 ```

@@ -27,6 +27,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
     protected TextView title;
     protected FrameLayout content;
     protected List<MediaRepo.Media> all = new ArrayList<>();
+    protected boolean loaded;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable reload = this::reload;
@@ -76,7 +77,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
     protected void reload() {
         IO.execute(() -> {
             List<MediaRepo.Media> fresh = MediaRepo.load(this);
-            main.post(() -> { all = fresh; show(fresh); });
+            main.post(() -> { all = fresh; loaded = true; show(fresh); });
         });
     }
 
