@@ -82,7 +82,7 @@ public class SyncSettingsActivity extends Activity {
         mobile = check(col, "Also sync over mobile data", prefs.getBoolean("mobile_data", !prefs.getBoolean("wifi_only", true)));
         roaming = check(col, "Also while roaming abroad (may cost extra)", prefs.getBoolean("roaming", false));
         roaming.setEnabled(mobile.isChecked());
-        mobile.setOnCheckedChangeListener((b, on) -> { roaming.setEnabled(on); if (!on) roaming.setChecked(false); });
+        mobile.setOnCheckedChangeListener((btn, on) -> { roaming.setEnabled(on); if (!on) roaming.setChecked(false); });
         button(col, "Preview next sync (changes nothing)", v -> { save(); SyncWorker.runNow(this, true); });
         button(col, "Save and turn on background sync", v -> {
             save(); SyncWorker.schedule(this); SyncWorker.runNow(this, false);
@@ -100,7 +100,7 @@ public class SyncSettingsActivity extends Activity {
         text(col, 13).setText("Finds faces (so you can name people) and things like dogs, cars or beaches, for search. "
                 + "Runs only on this device; nothing is uploaded or synced.");
         CheckBox ai = check(col, "Find people and things in my photos", dev.photosync.app.analysis.AnalyzeWorker.on(this));
-        ai.setOnCheckedChangeListener((b, on) -> dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on));
+        ai.setOnCheckedChangeListener((btn, on) -> dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on));
         button(col, "Delete all face and search data", v -> new android.app.AlertDialog.Builder(this)
                 .setMessage("Delete everything PhotoSync found (faces, names, things)? Your photos are not touched.")
                 .setNegativeButton("Cancel", null)
