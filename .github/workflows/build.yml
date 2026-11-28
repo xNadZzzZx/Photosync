@@ -82,6 +82,18 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Face model (cached after the first build)
+        id: facecache
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/assets/facenet.tflite
+          key: facenet128-tflite-v1-${{ hashFiles('tools/make_facenet_tflite.py') }}
+      - name: Build face model
+        if: steps.facecache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --quiet "tensorflow-cpu==2.16.*" "tf-keras==2.16.*" deepface
+          mkdir -p android/app/src/main/assets
+          TF_USE_LEGACY_KERAS=1 python3 tools/make_facenet_tflite.py android/app/src/main/assets/facenet.tflite
       - name: Test sync engine (Java)
         run: |
           mkdir -p /tmp/t

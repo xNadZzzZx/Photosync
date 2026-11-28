@@ -25,7 +25,7 @@ public class SyncSettingsActivity extends Activity {
     private static final int PICK_FOLDER = 4712;
     private TextView status, log, access, nasResult;
     private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder;
-    private CheckBox wifi, google, nasOn;
+    private CheckBox mobile, roaming, google, nasOn;
     private LinearLayout folderList;
     private SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener refresh = (p, k) -> runOnUiThread(this::render);
@@ -76,7 +76,11 @@ public class SyncSettingsActivity extends Activity {
         nasResult = text(col, 14);
 
         section(col, "Background sync");
-        wifi = check(col, "Only sync on Wi-Fi", prefs.getBoolean("wifi_only", true));
+        text(col, 13).setText("Background sync always uses Wi-Fi. \"Sync now\" uses any connection.");
+        mobile = check(col, "Also sync over mobile data", prefs.getBoolean("mobile_data", !prefs.getBoolean("wifi_only", true)));
+        roaming = check(col, "Also while roaming abroad (may cost extra)", prefs.getBoolean("roaming", false));
+        roaming.setEnabled(mobile.isChecked());
+        mobile.setOnCheckedChangeListener((b, on) -> { roaming.setEnabled(on); if (!on) roaming.setChecked(false); });
         button(col, "Preview next sync (changes nothing)", v -> { save(); SyncWorker.runNow(this, true); });
         button(col, "Save and turn on background sync", v -> {
             save(); SyncWorker.schedule(this); SyncWorker.runNow(this, false);
@@ -216,7 +220,9 @@ public class SyncSettingsActivity extends Activity {
                 .putString("nas_lan", nasLan.getText().toString().trim())
                 .putString("nas_user", nasUser.getText().toString().trim())
                 .putString("nas_folder", "/" + nasFolder.getText().toString().trim().replaceAll("^/+|/+$", ""))
-                .putBoolean("wifi_only", wifi.isChecked()).apply();
+                .putBoolean("mobile_data", mobile.isChecked())
+                .putBoolean("roaming", mobile.isChecked() && roaming.isChecked())
+                .putBoolean("wifi_only", !mobile.isChecked()).apply();
         if (prefs.getBoolean("enabled", false)) SyncWorker.schedule(this);
     }
 

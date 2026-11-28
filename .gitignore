@@ -15,3 +15,6 @@ android/app/build/
 android/local.properties
 .idea/
 *.iml
+
+# built by CI (tools/make_facenet_tflite.py)
+android/app/src/main/assets/facenet.tflite

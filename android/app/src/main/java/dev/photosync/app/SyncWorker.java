@@ -35,9 +35,12 @@ public class SyncWorker extends Worker {
     public static SharedPreferences prefs(Context c) { return Prefs.get(c); }
 
     public static void schedule(Context c) {
-        boolean wifi = prefs(c).getBoolean("wifi_only", true);
+        // Wi-Fi only / also mobile data / also mobile data while roaming
+        boolean mobile = prefs(c).getBoolean("mobile_data", !prefs(c).getBoolean("wifi_only", true));
+        boolean roaming = mobile && prefs(c).getBoolean("roaming", false);
+        NetworkType net = !mobile ? NetworkType.UNMETERED : roaming ? NetworkType.CONNECTED : NetworkType.NOT_ROAMING;
         Constraints cons = new Constraints.Builder()
-                .setRequiredNetworkType(wifi ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+                .setRequiredNetworkType(net)
                 .setRequiresBatteryNotLow(true).build();
         PeriodicWorkRequest r = new PeriodicWorkRequest.Builder(SyncWorker.class, 15, TimeUnit.MINUTES)
                 .setConstraints(cons).build();
