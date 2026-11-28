@@ -89,14 +89,31 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
         title.setTextSize(20);
         actions.addView(Ui.action(this, "All", v -> grid().selectAll()));
         actions.addView(Ui.action(this, "Share", v -> { if (!grid().selection().isEmpty()) Actions.share(this, grid().selection()); }));
-        actions.addView(Ui.action(this, "Move", v -> {
-            if (grid().selection().isEmpty()) return;
-            Actions.chooseAlbum(this, grid().selection(), MediaRepo.albums(this, all), this::afterChange);
-        }));
         actions.addView(Ui.action(this, "Delete", v -> {
             if (grid().selection().isEmpty()) return;
             Actions.confirmDelete(this, grid().selection(), this::afterChange);
         }));
+        TextView more = Ui.action(this, "⋮", null);
+        more.setOnClickListener(v -> {
+            List<MediaRepo.Media> sel = grid().selection();
+            if (sel.isEmpty()) return;
+            android.widget.PopupMenu pm = new android.widget.PopupMenu(this, more);
+            pm.getMenu().add(0, 1, 0, "Move to album");
+            pm.getMenu().add(0, 2, 1, "Copy to album");
+            pm.getMenu().add(0, 3, 2, "Add to Favourites");
+            pm.getMenu().add(0, 4, 3, "Remove from Favourites");
+            pm.setOnMenuItemClickListener(it -> {
+                switch (it.getItemId()) {
+                    case 1: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), false, this::afterChange); break;
+                    case 2: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), true, this::afterChange); break;
+                    case 3: Actions.favourite(this, sel, true); afterChange(); break;
+                    case 4: Actions.favourite(this, sel, false); afterChange(); break;
+                }
+                return true;
+            });
+            pm.show();
+        });
+        actions.addView(more);
     }
 
     protected void afterChange() {

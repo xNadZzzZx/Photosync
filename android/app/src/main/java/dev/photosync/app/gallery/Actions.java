@@ -27,6 +27,9 @@ public final class Actions {
 
     public interface Done { void run(); }
 
+    /** Where the last rename/move put a file (lets the viewer keep showing it). */
+    public static File lastDest;
+
     /** "DCIM/Camera/IMG_1.jpg" for a file inside a synced folder, or null. */
     static String syncPath(Context c, File f) {
         for (Map.Entry<String, File> r : Prefs.folders(c).entrySet()) {
@@ -162,13 +165,17 @@ public final class Actions {
 
     // ------------------------------------------------------------------ move / new album
     public static void chooseAlbum(Activity a, List<MediaRepo.Media> items, List<MediaRepo.Album> albums, Done done) {
+        chooseAlbum(a, items, albums, false, done);
+    }
+
+    public static void chooseAlbum(Activity a, List<MediaRepo.Media> items, List<MediaRepo.Album> albums, boolean copy, Done done) {
         List<String> names = new ArrayList<>();
         names.add("+ New album");
         for (MediaRepo.Album al : albums) names.add(al.name + "   (" + syncLabel(a, al.dir) + ")");
-        new AlertDialog.Builder(a).setTitle("Move " + items.size() + " to album")
+        new AlertDialog.Builder(a).setTitle((copy ? "Copy " : "Move ") + items.size() + " to album")
                 .setItems(names.toArray(new String[0]), (d, which) -> {
-                    if (which == 0) newAlbum(a, items, done);
-                    else { move(a, items, albums.get(which - 1).dir); done.run(); }
+                    if (which == 0) newAlbum(a, items, copy, done);
+                    else { if (copy) copy(a, items, albums.get(which - 1).dir); else move(a, items, albums.get(which - 1).dir); done.run(); }
                 }).show();
     }
 
@@ -177,7 +184,7 @@ public final class Actions {
         return sp == null ? dir.getPath() : sp.substring(0, sp.length() - 2);
     }
 
-    private static void newAlbum(Activity a, List<MediaRepo.Media> items, Done done) {
+    private static void newAlbum(Activity a, List<MediaRepo.Media> items, boolean copy, Done done) {
         EditText name = new EditText(a);
         name.setHint("Album name");
         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
@@ -190,7 +197,7 @@ public final class Actions {
                     File base = roots.containsKey("Pictures") ? roots.get("Pictures") : roots.values().iterator().next();
                     File dir = new File(base, n);
                     dir.mkdirs();
-                    move(a, items, dir);
+                    if (copy) copy(a, items, dir); else move(a, items, dir);
                     done.run();
                 }).show();
     }
@@ -201,11 +208,138 @@ public final class Actions {
         for (MediaRepo.Media m : items) {
             if (dir.equals(m.file.getParentFile())) continue;
             File dest = unique(new File(dir, m.file.getName()));
-            if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) { changed.add(m.file); changed.add(dest); n++; }
+            if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) {
+                changed.add(m.file); changed.add(dest); n++;
+                lastDest = dest;
+                Library.moved(c, m.file, dest);
+            }
         }
         scan(c, changed);
         syncSoon(c);
         Toast.makeText(c, n + " moved to " + dir.getName(), Toast.LENGTH_SHORT).show();
+    }
+
+    static void copy(Context c, List<MediaRepo.Media> items, File dir) {
+        List<File> changed = new ArrayList<>();
+        for (MediaRepo.Media m : items) {
+            File dest = unique(new File(dir, m.file.getName()));
+            try (java.io.InputStream in = new java.io.FileInputStream(m.file);
+                 java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                dest.setLastModified(m.file.lastModified());
+                changed.add(dest);
+            } catch (java.io.IOException e) { dest.delete(); }
+        }
+        scan(c, changed);
+        syncSoon(c);
+        Toast.makeText(c, changed.size() + " copied to " + dir.getName(), Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------ rename, rotate, favourites
+    public static void rename(Activity a, MediaRepo.Media m, Done done) {
+        String n = m.file.getName(), ext = "";
+        int dot = n.lastIndexOf('.');
+        if (dot > 0) { ext = n.substring(dot); n = n.substring(0, dot); }
+        EditText name = new EditText(a);
+        name.setText(n);
+        name.setSelectAllOnFocus(true);
+        String extension = ext;
+        new AlertDialog.Builder(a).setTitle("Rename").setView(name)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Rename", (d, w) -> {
+                    String nn = name.getText().toString().trim().replaceAll("[/\\\\:*?\"<>|]", "_");
+                    if (nn.isEmpty()) return;
+                    File dest = new File(m.file.getParentFile(), nn + extension);
+                    if (dest.exists()) { Toast.makeText(a, "A file with that name already exists", Toast.LENGTH_SHORT).show(); return; }
+                    if (m.file.renameTo(dest)) {
+                        lastDest = dest;
+                        Library.moved(a, m.file, dest);
+                        scan(a, Arrays.asList(m.file, dest));
+                        syncSoon(a);
+                        done.run();
+                    }
+                }).show();
+    }
+
+    /** Turns a JPEG by changing its orientation tag (the picture itself is not re-compressed). */
+    public static boolean rotate(Context c, MediaRepo.Media m, boolean right) {
+        String e = MediaRepo.ext(m.file.getName());
+        if (!e.equals("jpg") && !e.equals("jpeg") && !e.equals("webp") && !e.equals("png")) {
+            Toast.makeText(c, "Rotating works for JPEG, PNG and WebP pictures", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        try {
+            androidx.exifinterface.media.ExifInterface x = new androidx.exifinterface.media.ExifInterface(m.file);
+            if (right) x.rotate(90); else x.rotate(-90);
+            long mt = m.file.lastModified();
+            x.saveAttributes();
+            m.file.setLastModified(Math.max(mt, System.currentTimeMillis()));
+            scan(c, Collections.singletonList(m.file));
+            syncSoon(c);
+            return true;
+        } catch (Exception ex) {
+            Toast.makeText(c, "Could not rotate: " + ex.getMessage(), Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
+    public static void favourite(Context c, List<MediaRepo.Media> items, boolean on) {
+        List<File> files = new ArrayList<>();
+        for (MediaRepo.Media m : items) files.add(m.file);
+        Library.setFav(c, files, on);
+        Toast.makeText(c, on ? "Added to Favourites" : "Removed from Favourites", Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------ open in other apps
+    public static void edit(Activity a, MediaRepo.Media m) {
+        Intent i = new Intent(Intent.ACTION_EDIT).setDataAndType(shareUri(a, m), m.video ? "video/*" : "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try { a.startActivity(Intent.createChooser(i, "Edit with")); }
+        catch (Exception e) { Toast.makeText(a, "No editor app found", Toast.LENGTH_SHORT).show(); }
+    }
+
+    public static void openWith(Activity a, MediaRepo.Media m) {
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(shareUri(a, m), m.video ? "video/*" : "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { a.startActivity(Intent.createChooser(i, "Open with")); } catch (Exception ignored) {}
+    }
+
+    /** Wallpaper, contact photo, etc. */
+    public static void setAs(Activity a, MediaRepo.Media m) {
+        Intent i = new Intent(Intent.ACTION_ATTACH_DATA).setDataAndType(shareUri(a, m), "image/*")
+                .putExtra("mimeType", "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { a.startActivity(Intent.createChooser(i, "Set as")); } catch (Exception ignored) {}
+    }
+
+    // ------------------------------------------------------------------ albums
+    public static void renameAlbum(Activity a, MediaRepo.Album al, Done done) {
+        EditText name = new EditText(a);
+        name.setText(al.name);
+        name.setSelectAllOnFocus(true);
+        new AlertDialog.Builder(a).setTitle("Rename album").setView(name)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Rename", (d, w) -> {
+                    String n = name.getText().toString().trim().replaceAll("[/\\\\:*?\"<>|]", "_");
+                    if (n.isEmpty() || n.equals(al.name)) return;
+                    File dest = new File(al.dir.getParentFile(), n);
+                    if (dest.exists()) { Toast.makeText(a, "An album with that name already exists", Toast.LENGTH_SHORT).show(); return; }
+                    if (al.dir.renameTo(dest)) {
+                        Library.movedDir(a, al.dir, dest);
+                        List<File> changed = new ArrayList<>();
+                        for (MediaRepo.Media m : al.items) {
+                            changed.add(m.file);
+                            changed.add(new File(dest, m.file.getName()));
+                        }
+                        scan(a, changed);
+                        syncSoon(a);
+                        done.run();
+                    } else Toast.makeText(a, "Could not rename the album", Toast.LENGTH_SHORT).show();
+                }).show();
+    }
+
+    public static void deleteAlbum(Activity a, MediaRepo.Album al, Done done) {
+        confirmDelete(a, al.items, done);
     }
 
     // ------------------------------------------------------------------ share

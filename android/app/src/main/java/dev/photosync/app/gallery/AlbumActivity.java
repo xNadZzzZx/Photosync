@@ -15,7 +15,7 @@ public class AlbumActivity extends GridScreen {
         super.onCreate(b);
         dir = new File(getIntent().getStringExtra("dir"));
         grid = new GalleryGrid(this, false, this);
-        content.addView(grid.view, new FrameLayout.LayoutParams(-1, -1));
+        content.addView(grid.container, new FrameLayout.LayoutParams(-1, -1));
         normalBar();
     }
 
@@ -35,6 +35,10 @@ public class AlbumActivity extends GridScreen {
         actions.removeAllViews();
         actions.addView(Ui.action(this, grid.items().size() + "", null));
         actions.addView(Ui.action(this, "Select", v -> grid.startSelection()));
+        actions.addView(Ui.action(this, "Size", v -> new android.app.AlertDialog.Builder(this)
+                .setTitle("Picture size (or pinch the grid)")
+                .setSingleChoiceItems(GalleryGrid.SIZE_NAMES, grid.size(), (d, w) -> { grid.setSize(w); d.dismiss(); })
+                .show()));
         title.setOnClickListener(v -> finish());
         title.setCompoundDrawablePadding(Ui.dp(this, 8));
         title.setText("‹  " + dir.getName());

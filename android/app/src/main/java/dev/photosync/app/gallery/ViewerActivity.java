@@ -19,6 +19,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.widget.VideoView;
 
 import androidx.annotation.NonNull;
@@ -35,7 +36,7 @@ public class ViewerActivity extends Activity {
     private final List<MediaRepo.Media> items = new ArrayList<>(MediaRepo.viewing);
     private ViewPager2 pager;
     private LinearLayout top, bottom;
-    private TextView when;
+    private TextView when, fav;
     private boolean chrome = true;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -66,11 +67,16 @@ public class ViewerActivity extends Activity {
         bottom = new LinearLayout(this);
         bottom.setBackgroundColor(0x88000000);
         bottom.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 28));
+        fav = addBottom("♡", v -> {
+            boolean on = !Library.isFav(this, current().file);
+            Actions.favourite(this, Collections.singletonList(current()), on);
+            title();
+        });
+        addBottom("Edit", v -> Actions.edit(this, current()));
         addBottom("Share", v -> Actions.share(this, Collections.singletonList(current())));
-        addBottom("Details", v -> details());
-        addBottom("Move", v -> Actions.chooseAlbum(this, Collections.singletonList(current()),
-                MediaRepo.albums(this, MediaRepo.load(this)), this::removeCurrent));
         addBottom("Delete", v -> Actions.confirmDelete(this, Collections.singletonList(current()), this::removeCurrent));
+        TextView more = addBottom("⋮", null);
+        more.setOnClickListener(v -> moreMenu(more));
         root.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
 
@@ -79,12 +85,89 @@ public class ViewerActivity extends Activity {
         });
         pager.setCurrentItem(Math.max(0, Math.min(getIntent().getIntExtra("index", 0), items.size() - 1)), false);
         title();
+        if (getIntent().getBooleanExtra("slideshow", false)) setSlideshow(true);
     }
 
     private TextView white(TextView t) { t.setTextColor(Color.WHITE); return t; }
 
-    private void addBottom(String s, View.OnClickListener l) {
-        bottom.addView(white(Ui.action(this, s, l)), new LinearLayout.LayoutParams(0, -2, 1));
+    private TextView addBottom(String s, View.OnClickListener l) {
+        TextView t = white(Ui.action(this, s, l));
+        bottom.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        return t;
+    }
+
+    private void moreMenu(View anchor) {
+        MediaRepo.Media m = current();
+        android.widget.PopupMenu pm = new android.widget.PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, "Details");
+        if (!m.video) {
+            pm.getMenu().add(0, 2, 1, "Rotate left");
+            pm.getMenu().add(0, 3, 2, "Rotate right");
+        }
+        pm.getMenu().add(0, 4, 3, "Rename");
+        pm.getMenu().add(0, 5, 4, "Move to album");
+        pm.getMenu().add(0, 6, 5, "Copy to album");
+        if (!m.video) pm.getMenu().add(0, 7, 6, "Set as wallpaper / contact photo");
+        pm.getMenu().add(0, 8, 7, "Open with…");
+        pm.getMenu().add(0, 9, 8, slideshow ? "Stop slideshow" : "Slideshow");
+        pm.setOnMenuItemClickListener(it -> {
+            switch (it.getItemId()) {
+                case 1: details(); break;
+                case 2: case 3:
+                    if (Actions.rotate(this, m, it.getItemId() == 3)) {
+                        Thumbs.clear();
+                        pager.getAdapter().notifyItemChanged(pager.getCurrentItem());
+                    }
+                    break;
+                case 4: Actions.rename(this, m, () -> refreshCurrent(m)); break;
+                case 5: Actions.chooseAlbum(this, Collections.singletonList(m),
+                        MediaRepo.albums(this, MediaRepo.load(this)), false, () -> refreshCurrent(m)); break;
+                case 6: Actions.chooseAlbum(this, Collections.singletonList(m),
+                        MediaRepo.albums(this, MediaRepo.load(this)), true, () -> {}); break;
+                case 7: Actions.setAs(this, m); break;
+                case 8: Actions.openWith(this, m); break;
+                case 9: setSlideshow(!slideshow); break;
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    /** After a rename or move: show the same picture under its new name/album. */
+    private void refreshCurrent(MediaRepo.Media old) {
+        int i = pager.getCurrentItem();
+        io.execute(() -> {
+            List<MediaRepo.Media> fresh = MediaRepo.load(this);
+            main.post(() -> {
+                MediaRepo.Media found = null;
+                for (MediaRepo.Media f : fresh) if (f.file.equals(Actions.lastDest)) { found = f; break; }
+                if (found != null && i < items.size()) { items.set(i, found); pager.getAdapter().notifyItemChanged(i); title(); }
+                else removeCurrent();
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ slideshow
+    private boolean slideshow;
+    private final Runnable next = new Runnable() {
+        @Override public void run() {
+            if (!slideshow) return;
+            int n = pager.getCurrentItem() + 1;
+            if (n >= items.size()) { setSlideshow(false); return; }
+            pager.setCurrentItem(n, true);
+            main.postDelayed(this, 3500);
+        }
+    };
+
+    private void setSlideshow(boolean on) {
+        slideshow = on;
+        main.removeCallbacks(next);
+        getWindow().getDecorView().setKeepScreenOn(on);
+        if (on) {
+            if (chrome) toggleChrome();
+            main.postDelayed(next, 3500);
+            Toast.makeText(this, "Slideshow - tap to stop", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private MediaRepo.Media current() { return items.get(pager.getCurrentItem()); }
@@ -92,6 +175,9 @@ public class ViewerActivity extends Activity {
     private void title() {
         if (items.isEmpty()) return;
         when.setText(new SimpleDateFormat("d MMM yyyy  HH:mm", Locale.getDefault()).format(new Date(current().date)));
+        boolean on = Library.isFav(this, current().file);
+        fav.setText(on ? "♥" : "♡");
+        fav.setTextColor(on ? 0xFFFF5A6E : Color.WHITE);
     }
 
     private void removeCurrent() {
@@ -136,6 +222,7 @@ public class ViewerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        main.removeCallbacks(next);
         io.shutdownNow();
         super.onDestroy();
     }
@@ -152,7 +239,7 @@ public class ViewerActivity extends Activity {
                 super(f);
                 box = f;
                 img = new ZoomImageView(ViewerActivity.this);
-                img.setOnTap(ViewerActivity.this::toggleChrome);
+                img.setOnTap(() -> { if (slideshow) setSlideshow(false); else toggleChrome(); });
                 f.addView(img, new FrameLayout.LayoutParams(-1, -1));
                 play = Ui.label(ViewerActivity.this, "▶", 34, Color.WHITE, true);
                 play.setGravity(Gravity.CENTER);

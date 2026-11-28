@@ -1,6 +1,6 @@
 name: Build
 
-# Every push to main updates the "Latest build" release (PhotoSync-Windows.zip
+# Every push to main updates the "Latest build" release (PhotoSync-x.y.z.exe
 # and PhotoSync.apk). Pushing a tag like v1.0.1 makes a numbered release.
 # Downloads go to Releases, not Actions artifacts, so they don't use artifact storage.
 on:
@@ -15,6 +15,7 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest-build' }}
+  BUILD_NUMBER: ${{ github.run_number }}
 
 jobs:
   prepare-release:
@@ -29,7 +30,15 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Built from ${{ github.sha }}.
-            Download **PhotoSync-Windows.zip** for the PC and **PhotoSync.apk** for the phone. Setup steps are in the README.
+            Download **PhotoSync-x.y.z.exe** for the PC and **PhotoSync-x.y.z.apk** for the phone. Setup steps are in the README.
+      - name: Remove the previous build's files from "Latest build"
+        if: github.ref_type != 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for a in $(gh release view latest-build --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); do
+            gh release delete-asset latest-build "$a" --repo "$GITHUB_REPOSITORY" -y
+          done
 
   windows:
     needs: prepare-release
@@ -47,24 +56,20 @@ jobs:
           python tests/test_drive_http.py
           python tests/test_nas.py
           python tests/test_cli.py
-      - name: Build photosync.exe and photosync-background.exe
+      - name: Build PhotoSync-x.y.z.exe
+        shell: bash
         working-directory: windows
         run: |
+          V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
+          echo "VERSION = \"$V\"" > photosync/version.py
           pip install pyinstaller
-          pyinstaller --onefile --name photosync cli.py
-          pyinstaller --onefile --noconsole --name photosync-background cli.py
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory PhotoSync-Windows | Out-Null
-          Copy-Item windows/dist/*.exe PhotoSync-Windows/
-          Copy-Item README.md PhotoSync-Windows/
-          Compress-Archive PhotoSync-Windows/* PhotoSync-Windows.zip
+          pyinstaller --onefile --noconsole --name "PhotoSync-$V" cli.py
+          cp "dist/PhotoSync-$V.exe" ..
       - uses: softprops/action-gh-release@v2
         if: github.event_name != 'pull_request'
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: PhotoSync-Windows.zip
+          files: PhotoSync-*.exe
 
   android:
     needs: prepare-release
@@ -96,12 +101,12 @@ jobs:
         working-directory: android
         env:
           PHOTOSYNC_KEYSTORE_PASSWORD: ${{ secrets.PHOTOSYNC_KEYSTORE_PASSWORD }}
-          PHOTOSYNC_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
           PHOTOSYNC_VERSION_CODE: ${{ github.run_number }}
         run: |
+          V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk ../PhotoSync.apk
+          PHOTOSYNC_VERSION="$V" ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../PhotoSync-$V.apk"
       - name: Show the SHA-1 to enter in Google Cloud
         env:
           PHOTOSYNC_KEYSTORE_PASSWORD: ${{ secrets.PHOTOSYNC_KEYSTORE_PASSWORD }}
@@ -115,4 +120,4 @@ jobs:
         if: github.event_name != 'pull_request'
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: PhotoSync.apk
+          files: PhotoSync-*.apk

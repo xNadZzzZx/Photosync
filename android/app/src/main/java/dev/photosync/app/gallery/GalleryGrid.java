@@ -28,9 +28,13 @@ public class GalleryGrid {
         void selectionChanged(int count);
     }
 
-    private static final int[] SPANS = {2, 3, 4, 5, 7};
+    /** Tile widths (dp) from biggest to smallest; the number of columns follows the screen width. */
+    public static final int[] SIZES = {220, 160, 120, 96, 76, 60};
+    public static final String[] SIZE_NAMES = {"Largest", "Large", "Medium", "Small", "Smaller", "Smallest"};
     private final Context c;
     public final RecyclerView view;
+    /** The grid with its scroll bar - add this to the screen. */
+    public final FastScroller container;
     private final GridLayoutManager lm;
     private final Adapter adapter = new Adapter();
     private final Listener listener;
@@ -39,20 +43,27 @@ public class GalleryGrid {
     private final List<MediaRepo.Media> items = new ArrayList<>();
     private final Set<Long> selected = new LinkedHashSet<>();
     private boolean selecting;
-    private int spanIdx;
+    private int sizeIdx;
     private final String key;
 
     public GalleryGrid(Context c, boolean dayHeaders, Listener l) {
         this.c = c; this.headers = dayHeaders; this.listener = l;
-        key = dayHeaders ? "span_pictures" : "span_album";
-        spanIdx = Math.max(0, Math.min(SPANS.length - 1, dev.photosync.app.Prefs.get(c).getInt(key, 2)));
+        key = "size_photos";
+        sizeIdx = Math.max(0, Math.min(SIZES.length - 1, dev.photosync.app.Prefs.get(c).getInt(key, 3)));
         view = new RecyclerView(c);
-        lm = new GridLayoutManager(c, SPANS[spanIdx]);
+        lm = new GridLayoutManager(c, 4);
         lm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
             @Override public int getSpanSize(int pos) { return rows.get(pos) instanceof String ? lm.getSpanCount() : 1; }
         });
         view.setLayoutManager(lm);
         view.setAdapter(adapter);
+        view.addOnLayoutChangeListener((v, l1, t, r, b, ol, ot, or, ob) -> { if (r - l1 != or - ol) fitColumns(); });
+        container = new FastScroller(c, view, pos -> {
+            for (int i = Math.min(pos, rows.size() - 1); i >= 0; i--)
+                if (rows.get(i) instanceof String) return (String) rows.get(i);
+            Object r = pos < rows.size() ? rows.get(pos) : null;
+            return r instanceof MediaRepo.Media ? monthLabel(((MediaRepo.Media) r).date) : null;
+        });
         view.setClipToPadding(false);
         view.setPadding(0, 0, 0, Ui.dp(c, 80));
         ScaleGestureDetector pinch = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -60,8 +71,8 @@ public class GalleryGrid {
             @Override public boolean onScaleBegin(@NonNull ScaleGestureDetector d) { acc = 1; return true; }
             @Override public boolean onScale(@NonNull ScaleGestureDetector d) {
                 acc *= d.getScaleFactor();
-                if (acc > 1.35f && spanIdx > 0) { spanIdx--; acc = 1; applySpan(); }
-                else if (acc < 0.75f && spanIdx < SPANS.length - 1) { spanIdx++; acc = 1; applySpan(); }
+                if (acc > 1.3f && sizeIdx > 0) { setSize(sizeIdx - 1); acc = 1; }
+                else if (acc < 0.77f && sizeIdx < SIZES.length - 1) { setSize(sizeIdx + 1); acc = 1; }
                 return true;
             }
         });
@@ -74,10 +85,22 @@ public class GalleryGrid {
         });
     }
 
-    private void applySpan() {
-        dev.photosync.app.Prefs.get(c).edit().putInt(key, spanIdx).apply();
-        lm.setSpanCount(SPANS[spanIdx]);
-        adapter.notifyDataSetChanged();
+    public int size() { return sizeIdx; }
+
+    public void setSize(int idx) {
+        sizeIdx = Math.max(0, Math.min(SIZES.length - 1, idx));
+        dev.photosync.app.Prefs.get(c).edit().putInt(key, sizeIdx).apply();
+        fitColumns();
+    }
+
+    private void fitColumns() {
+        int w = view.getWidth() > 0 ? view.getWidth() : c.getResources().getDisplayMetrics().widthPixels;
+        int span = Math.max(2, Math.round(w / (float) Ui.dp(c, SIZES[sizeIdx])));
+        if (span != lm.getSpanCount()) { lm.setSpanCount(span); adapter.notifyDataSetChanged(); }
+    }
+
+    private static String monthLabel(long ms) {
+        return new SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(new Date(ms));
     }
 
     public void setItems(List<MediaRepo.Media> list) {
@@ -214,7 +237,7 @@ public class GalleryGrid {
 
         void bind(MediaRepo.Media m) {
             this.m = m;
-            int px = Math.max(160, c.getResources().getDisplayMetrics().widthPixels / lm.getSpanCount());
+            int px = Math.max(160, Math.max(view.getWidth(), 1) / lm.getSpanCount());
             Thumbs.load(c, img, m, Math.min(px, 480));
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
             boolean on = selected.contains(m.id);

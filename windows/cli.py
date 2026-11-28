@@ -24,8 +24,30 @@ import subprocess
 import sys
 import time
 
-FROZEN = getattr(sys, "frozen", False)          # running as photosync.exe
+FROZEN = getattr(sys, "frozen", False)          # running as PhotoSync-x.y.z.exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
+
+
+def _console():
+    """PhotoSync.exe has no window of its own, so it can run hidden in the background.
+    When you open it yourself, it borrows the terminal it was started from, or opens
+    its own window when double-clicked."""
+    if not (FROZEN and sys.platform == "win32" and sys.stdout is None):
+        return False
+    if len(sys.argv) > 1 and sys.argv[1] == "run":
+        return False
+    import ctypes
+    k = ctypes.windll.kernel32
+    own = not k.AttachConsole(-1)
+    if own:
+        k.AllocConsole()
+        k.SetConsoleTitleW("PhotoSync")
+    sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+    sys.stderr = sys.stdout
+    sys.stdin = open("CONIN$", "r", encoding="utf-8")
+    if not own:
+        print()
+    return own
 sys.path.insert(0, HERE)
 from photosync.engine import plan, execute, check_safety, MassDeleteError  # noqa: E402
 from photosync.state import State  # noqa: E402
@@ -33,6 +55,7 @@ from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
 from photosync import secret  # noqa: E402
+from photosync.version import VERSION  # noqa: E402
 
 APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
 CONFIG = os.path.join(APP_DIR, "config.json")
@@ -294,11 +317,12 @@ def cmd_run(args):
 # ------------------------------------------------------------------ background
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 PID_FILE = os.path.join(APP_DIR, "background.pid")
+INSTALLED_EXE = os.path.join(APP_DIR, "bin", "PhotoSync.exe")   # the copy that runs at login
 
 
 def background_command():
     if FROZEN:
-        return [os.path.join(HERE, "photosync-background.exe"), "run"]
+        return [INSTALLED_EXE, "run"]
     pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     return [pyw if os.path.exists(pyw) else sys.executable, os.path.abspath(__file__), "run"]
 
@@ -356,12 +380,21 @@ def cmd_install(args):
     if input("\nStart background sync now and at every login? [Y/n] ").strip().lower() in ("n", "no"):
         return
     stop_background()
+    if FROZEN and os.path.normcase(sys.executable) != os.path.normcase(INSTALLED_EXE):
+        os.makedirs(os.path.dirname(INSTALLED_EXE), exist_ok=True)
+        for _ in range(10):                     # the old copy may take a moment to exit
+            try:
+                shutil.copyfile(sys.executable, INSTALLED_EXE)
+                break
+            except PermissionError:
+                time.sleep(0.5)
+        print(f"Installed PhotoSync {VERSION}.")
     set_autostart(True)
     start_background()
     print("\nDone. PhotoSync now syncs in the background and starts when you log in.")
-    print("Check on it any time with:  photosync status")
     if FROZEN:
-        print(f"Keep this folder where it is ({HERE}); startup runs PhotoSync from here.")
+        print("You can delete the downloaded file; a copy is kept in", os.path.dirname(INSTALLED_EXE))
+        print("To update later, just open the newer PhotoSync-x.y.z.exe.")
 
 
 def cmd_uninstall(args):
@@ -373,6 +406,7 @@ def cmd_uninstall(args):
 
 
 def cmd_status(args):
+    print(f"PhotoSync {VERSION}\n")
     cfg = load_config()
     shown = {k: ("(saved, encrypted)" if k == "nas_password" and v else v) for k, v in cfg.items()}
     print(json.dumps(shown, indent=2))
@@ -395,16 +429,47 @@ def main():
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("run").set_defaults(fn=cmd_run)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    ap.add_argument("--version", action="version", version=f"PhotoSync {VERSION}")
+    own_window = _console()
     args = ap.parse_args()
     double_clicked = args.cmd is None
-    if double_clicked:   # opened from Explorer: install if needed, otherwise show status
-        args.cmd, args.fn = ("status", cmd_status) if background_pid() else ("install", cmd_install)
     setup_logging(console=sys.stdout is not None)
     try:
-        args.fn(args)
+        if not double_clicked:
+            args.fn(args)
+        elif not os.path.exists(CONFIG) or (FROZEN and os.path.normcase(sys.executable) != os.path.normcase(INSTALLED_EXE)):
+            print(f"PhotoSync {VERSION}\n")
+            cmd_install(args)        # first time, or a newer version was opened: set up / update
+        else:
+            menu(args)
+    except MassDeleteError as e:
+        print(e)
     finally:
-        if double_clicked:
+        if double_clicked or own_window:
             input("\nPress Enter to close.")
+
+
+def menu(args):
+    """What you see when you open PhotoSync after it is set up."""
+    while True:
+        print(f"\nPhotoSync {VERSION} - background sync is " + ("running" if background_pid() else "NOT running"))
+        print("  1  Sync now\n  2  Preview (show what would change)\n  3  Status and recent log\n"
+              "  4  Settings (folders, Google Drive, NAS)\n  5  Start background sync\n  6  Stop background sync\n  0  Close")
+        c = input("Choose: ").strip()
+        args.dry_run, args.allow_mass_delete = c == "2", False
+        if c in ("1", "2"):
+            sync_once(load_config(), args.dry_run)
+            print("Done.")
+        elif c == "3":
+            cmd_status(args)
+        elif c == "4":
+            cmd_setup(args)
+        elif c == "5":
+            cmd_install(args)
+        elif c == "6":
+            cmd_uninstall(args)
+        elif c in ("0", ""):
+            return
 
 
 if __name__ == "__main__":

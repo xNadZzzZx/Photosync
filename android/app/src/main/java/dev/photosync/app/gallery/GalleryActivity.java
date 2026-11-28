@@ -1,127 +1,226 @@
 package dev.photosync.app.gallery;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
-import androidx.annotation.NonNull;
-import androidx.recyclerview.widget.GridLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
-
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 import dev.photosync.app.Prefs;
 import dev.photosync.app.SyncSettingsActivity;
 import dev.photosync.app.SyncWorker;
 
-/** Home screen: Pictures (all, by day) and Albums (one per folder) tabs. */
-public class GalleryActivity extends GridScreen {
-    private GalleryGrid pictures;
-    private RecyclerView albumsView;
-    private final List<MediaRepo.Album> albums = new ArrayList<>();
-    private TextView tabPictures, tabAlbums;
-    private GridLayoutManager albumLm;
-    static final int MIN_ALBUM_SPAN = 2, MAX_ALBUM_SPAN = 6;
-    private boolean onAlbums;
+/**
+ * Home screen. A side menu on the left (☰ shows or hides it) with Pictures, Videos,
+ * Favourites, Recent, Albums, Hidden albums, Recycle bin and Sync. On tablets the menu
+ * sits next to the photos; on phones it slides over them.
+ */
+public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
+    enum Section { PICTURES, VIDEOS, FAVOURITES, RECENT, ALBUMS, HIDDEN, SEARCH }
+
+    private static final String[] NAMES = {"Pictures", "Videos", "Favourites", "Recent", "Albums", "Hidden albums", "Search"};
+    private Section section = Section.PICTURES, beforeSearch = Section.PICTURES;
+    private GalleryGrid photos;
+    private AlbumGrid albumGrid;
+    private LinearLayout panel, panelItems;
+    private View scrim;
+    private boolean docked;
+    private EditText search;
+    private String query = "";
+    private TextView panelStatus;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        pictures = new GalleryGrid(this, true, this);
-        albumsView = new RecyclerView(this);
-        albumLm = new GridLayoutManager(this, albumSpan());
-        albumsView.setLayoutManager(albumLm);
-        albumsView.setAdapter(new AlbumAdapter());
-        pinchAlbums();
-        albumsView.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), Ui.dp(this, 24));
-        albumsView.setClipToPadding(false);
+        photos = new GalleryGrid(this, true, this);
+        albumGrid = new AlbumGrid(this, this);
+        if (b != null) section = Section.values()[b.getInt("section", 0)];
+        if (section == Section.SEARCH) section = Section.PICTURES;
 
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setBackgroundColor(Ui.bar(this));
-        tabPictures = tab("Pictures", v -> showTab(false));
-        tabAlbums = tab("Albums", v -> showTab(true));
-        tabs.addView(tabPictures, new LinearLayout.LayoutParams(0, -2, 1));
-        tabs.addView(tabAlbums, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(tabs);
-        onAlbums = b != null && b.getBoolean("albums");
-        showTab(onAlbums);
+        // ☰ in front of the title
+        TextView burger = Ui.action(this, "☰", v -> togglePanel());
+        burger.setTextSize(22);
+        bar.addView(burger, 0);
+        bar.setPadding(Ui.dp(this, 4), bar.getPaddingTop(), bar.getPaddingRight(), bar.getPaddingBottom());
+
+        buildPanel();
+        ((ViewGroup) root.getParent()).removeView(root);
+        root.setFitsSystemWindows(false);
+        FrameLayout shell = new FrameLayout(this);
+        shell.setFitsSystemWindows(true);
+        shell.setBackgroundColor(Ui.bg(this));
+        LinearLayout row = new LinearLayout(this);
+        docked = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+        if (docked) {
+            row.addView(panel, new LinearLayout.LayoutParams(Ui.dp(this, 250), -1));
+            row.addView(root, new LinearLayout.LayoutParams(0, -1, 1));
+            shell.addView(row, new FrameLayout.LayoutParams(-1, -1));
+            panel.setVisibility(Prefs.get(this).getBoolean("panel_open", true) ? View.VISIBLE : View.GONE);
+        } else {
+            row.addView(root, new LinearLayout.LayoutParams(-1, -1));
+            shell.addView(row, new FrameLayout.LayoutParams(-1, -1));
+            scrim = new View(this);
+            scrim.setBackgroundColor(0x88000000);
+            scrim.setVisibility(View.GONE);
+            scrim.setOnClickListener(v -> togglePanel());
+            shell.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+            panel.setElevation(Ui.dp(this, 12));
+            panel.setVisibility(View.GONE);
+            shell.addView(panel, new FrameLayout.LayoutParams(Ui.dp(this, 280), -1, Gravity.START));
+        }
+        setContentView(shell);
         Actions.purgeOld();
-    }
-
-    // ------------------------------------------------------------------ album size
-    private int albumSpan() {
-        return Math.max(MIN_ALBUM_SPAN, Math.min(MAX_ALBUM_SPAN, Prefs.get(this).getInt("album_span", 4)));
-    }
-
-    private void setAlbumSpan(int span) {
-        span = Math.max(MIN_ALBUM_SPAN, Math.min(MAX_ALBUM_SPAN, span));
-        Prefs.get(this).edit().putInt("album_span", span).apply();
-        albumLm.setSpanCount(span);
-        albumsView.getAdapter().notifyDataSetChanged();
-    }
-
-    /** Pinch out = bigger albums (fewer per row), pinch in = smaller. */
-    private void pinchAlbums() {
-        android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(this,
-                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                    float acc = 1;
-                    @Override public boolean onScaleBegin(@NonNull android.view.ScaleGestureDetector d) { acc = 1; return true; }
-                    @Override public boolean onScale(@NonNull android.view.ScaleGestureDetector d) {
-                        acc *= d.getScaleFactor();
-                        if (acc > 1.3f) { setAlbumSpan(albumSpan() - 1); acc = 1; }
-                        else if (acc < 0.77f) { setAlbumSpan(albumSpan() + 1); acc = 1; }
-                        return true;
-                    }
-                });
-        albumsView.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
-            @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull android.view.MotionEvent e) {
-                pinch.onTouchEvent(e);
-                return e.getPointerCount() > 1;
-            }
-            @Override public void onTouchEvent(@NonNull RecyclerView rv, @NonNull android.view.MotionEvent e) { pinch.onTouchEvent(e); }
-        });
-    }
-
-    private void chooseAlbumSize() {
-        String[] labels = {"Large (2 per row)", "3 per row", "Medium (4 per row)", "5 per row", "Small (6 per row)"};
-        new android.app.AlertDialog.Builder(this).setTitle("Album size")
-                .setSingleChoiceItems(labels, albumSpan() - MIN_ALBUM_SPAN, (d, which) -> {
-                    setAlbumSpan(which + MIN_ALBUM_SPAN);
-                    d.dismiss();
-                }).show();
+        render();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean("albums", onAlbums);
+        out.putInt("section", section.ordinal());
     }
 
-    private TextView tab(String s, View.OnClickListener l) {
-        TextView t = Ui.action(this, s, l);
-        t.setTextSize(16);
-        t.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 16));
-        return t;
+    // ------------------------------------------------------------------ side menu
+    private void buildPanel() {
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(Ui.bar(this));
+        panel.setClickable(true);
+        TextView app = Ui.label(this, "PhotoSync", 22, Ui.text(this), true);
+        app.setPadding(Ui.dp(this, 24), Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 12));
+        panel.addView(app);
+        panelItems = new LinearLayout(this);
+        panelItems.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(panelItems);
+        panel.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        panelStatus = Ui.label(this, "", 12, Ui.sub(this), false);
+        panelStatus.setPadding(Ui.dp(this, 24), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 16));
+        panelStatus.setOnClickListener(v -> startActivity(new Intent(this, SyncSettingsActivity.class)));
+        panel.addView(panelStatus);
     }
 
-    private void showTab(boolean albumsTab) {
-        if (pictures.selecting()) pictures.endSelection();
-        onAlbums = albumsTab;
-        tabPictures.setTextColor(albumsTab ? Ui.sub(this) : Ui.text(this));
-        tabAlbums.setTextColor(albumsTab ? Ui.text(this) : Ui.sub(this));
+    private void fillPanel() {
+        panelItems.removeAllViews();
+        List<MediaRepo.Media> vis = Library.visible(this, all);
+        int videos = 0;
+        for (MediaRepo.Media m : vis) if (m.video) videos++;
+        int[] counts = {vis.size(), videos, Library.favourites(this, vis).size(), recent(vis).size(),
+                visibleAlbums().size(), hiddenAlbums().size()};
+        for (int i = 0; i < 6; i++) {
+            Section s = Section.values()[i];
+            if (s == Section.HIDDEN && counts[i] == 0 && section != Section.HIDDEN) continue;
+            panelItems.addView(item(NAMES[i], String.valueOf(counts[i]), section == s, v -> go(s)));
+        }
+        View line = new View(this);
+        line.setBackgroundColor(Ui.dark(this) ? 0x22FFFFFF : 0x22000000);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 1));
+        lp.setMargins(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10));
+        panelItems.addView(line, lp);
+        panelItems.addView(item("Recycle bin", String.valueOf(Actions.trashed().size()), false,
+                v -> { closeOverlay(); startActivity(new Intent(this, TrashActivity.class)); }));
+        panelItems.addView(item("Sync and settings", "", false,
+                v -> { closeOverlay(); startActivity(new Intent(this, SyncSettingsActivity.class)); }));
+        String version = "";
+        try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        String st = Prefs.get(this).getString("status", "Not synced yet");
+        boolean bad = st.contains("failed") || st.contains("paused") || st.contains("needs");
+        panelStatus.setText((bad ? "⚠ " : "") + st + "\n\nVersion " + version);
+        panelStatus.setTextColor(bad ? 0xFFE5484D : Ui.sub(this));
+    }
+
+    private View item(String name, String count, boolean on, View.OnClickListener l) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(Ui.dp(this, 20), Ui.dp(this, 13), Ui.dp(this, 20), Ui.dp(this, 13));
+        if (on) r.setBackground(Ui.pill(Ui.dark(this) ? 0x333E7BFA : 0x223E7BFA, Ui.dp(this, 24)));
+        TextView n = Ui.label(this, name, 16, on ? Ui.ACCENT : Ui.text(this), true);
+        r.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
+        r.addView(Ui.label(this, count, 13, Ui.sub(this), false));
+        r.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
+        r.setLayoutParams(lp);
+        return r;
+    }
+
+    private void togglePanel() {
+        boolean open = panel.getVisibility() != View.VISIBLE;
+        panel.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (docked) Prefs.get(this).edit().putBoolean("panel_open", open).apply();
+        else scrim.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (open) fillPanel();
+    }
+
+    private void closeOverlay() {
+        if (!docked && panel.getVisibility() == View.VISIBLE) togglePanel();
+    }
+
+    private void go(Section s) {
+        if (photos.selecting()) photos.endSelection();
+        if (section == Section.SEARCH && s != Section.SEARCH) closeSearch(false);
+        section = s;
+        closeOverlay();
         render();
     }
 
+    // ------------------------------------------------------------------ content
+    private List<MediaRepo.Media> recent(List<MediaRepo.Media> vis) {
+        long since = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
+        List<MediaRepo.Media> out = new ArrayList<>();
+        for (MediaRepo.Media m : vis) if (m.file.lastModified() >= since) out.add(m);
+        out.sort((a, b) -> Long.compare(b.file.lastModified(), a.file.lastModified()));
+        return out;
+    }
+
+    private List<MediaRepo.Album> visibleAlbums() {
+        List<MediaRepo.Album> out = new ArrayList<>();
+        for (MediaRepo.Album a : MediaRepo.albums(this, all)) if (!Library.isHidden(this, a.dir)) out.add(a);
+        return Library.sorted(this, out);
+    }
+
+    private List<MediaRepo.Album> hiddenAlbums() {
+        List<MediaRepo.Album> out = new ArrayList<>();
+        for (MediaRepo.Album a : MediaRepo.albums(this, all)) if (Library.isHidden(this, a.dir)) out.add(a);
+        return Library.sorted(this, out);
+    }
+
+    private List<MediaRepo.Media> mediaFor(Section s) {
+        List<MediaRepo.Media> vis = Library.visible(this, all), out = new ArrayList<>();
+        switch (s) {
+            case VIDEOS: for (MediaRepo.Media m : vis) if (m.video) out.add(m); return out;
+            case FAVOURITES: return Library.favourites(this, vis);
+            case RECENT: return recent(vis);
+            case SEARCH: {
+                String q = query.toLowerCase(Locale.ROOT).trim();
+                if (q.isEmpty()) return out;
+                for (MediaRepo.Media m : all)
+                    if (m.name.toLowerCase(Locale.ROOT).contains(q)
+                            || m.file.getParentFile().getName().toLowerCase(Locale.ROOT).contains(q)) out.add(m);
+                return out;
+            }
+            default: return vis;
+        }
+    }
+
+    private boolean albumsSection() { return section == Section.ALBUMS || section == Section.HIDDEN; }
+
     private void render() {
+        if (content == null || photos == null) return;
         content.removeAllViews();
         if (!Environment.isExternalStorageManager()) {
             LinearLayout box = new LinearLayout(this);
@@ -133,48 +232,70 @@ public class GalleryActivity extends GridScreen {
             go.setTextColor(Ui.ACCENT);
             box.addView(go);
             content.addView(box, new FrameLayout.LayoutParams(-1, -1));
-        } else if (!loaded) {
-            // first load still running: show nothing rather than "no pictures"
-        } else if (all.isEmpty()) {
-            content.addView(empty("No pictures or videos yet."), new FrameLayout.LayoutParams(-1, -1));
-        } else {
-            content.addView(onAlbums ? albumsView : pictures.view, new FrameLayout.LayoutParams(-1, -1));
+        } else if (loaded) {
+            if (albumsSection()) {
+                List<MediaRepo.Album> list = section == Section.HIDDEN ? hiddenAlbums() : visibleAlbums();
+                albumGrid.setAlbums(list);
+                content.addView(list.isEmpty() ? empty(section == Section.HIDDEN ? "No hidden albums."
+                        : "No albums yet.") : albumGrid.container, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                List<MediaRepo.Media> list = mediaFor(section);
+                photos.setItems(list);
+                String none = section == Section.FAVOURITES ? "No favourites yet. Tap ♡ when viewing a picture."
+                        : section == Section.SEARCH ? (query.trim().isEmpty() ? "Type a file or album name." : "Nothing found.")
+                        : section == Section.VIDEOS ? "No videos." : "No pictures or videos yet.";
+                content.addView(list.isEmpty() ? empty(none) : photos.container, new FrameLayout.LayoutParams(-1, -1));
+            }
         }
         normalBar();
+        if (panel != null && panel.getVisibility() == View.VISIBLE) fillPanel();
     }
 
-    @Override protected GalleryGrid grid() { return pictures; }
+    @Override protected GalleryGrid grid() { return photos; }
 
-    @Override protected void show(List<MediaRepo.Media> fresh) {
-        pictures.setItems(fresh);
-        albums.clear();
-        albums.addAll(MediaRepo.albums(this, fresh));
-        if (albumsView.getAdapter() != null) albumsView.getAdapter().notifyDataSetChanged();
-        boolean showingGrid = content.getChildCount() > 0 && content.getChildAt(0) instanceof RecyclerView;
-        if (!showingGrid || fresh.isEmpty()) render();
+    @Override protected void show(List<MediaRepo.Media> fresh) { render(); }
+
+    @Override protected void onResume() {
+        super.onResume();
+        render();
     }
 
+    // ------------------------------------------------------------------ title bar
     @Override protected void normalBar() {
-        if (pictures.selecting()) return;
-        title.setText(onAlbums ? "Albums" : "Pictures");
-        title.setTextSize(26);
+        if (photos == null || photos.selecting()) return;
+        title.setText(NAMES[section.ordinal()]);
+        title.setTextSize(24);
         actions.removeAllViews();
+        if (section == Section.SEARCH) {
+            actions.addView(Ui.action(this, "✕", v -> closeSearch(true)));
+            return;
+        }
+        actions.addView(Ui.action(this, "🔍", v -> openSearch()));
         actions.addView(Ui.action(this, "⟳", v -> {
             SyncWorker.runNow(this, false);
-            android.widget.Toast.makeText(this, "Syncing…", android.widget.Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Syncing…", Toast.LENGTH_SHORT).show();
         }));
         TextView more = Ui.action(this, "⋮", null);
         more.setOnClickListener(v -> {
             PopupMenu pm = new PopupMenu(this, more);
-            pm.getMenu().add(0, 1, 0, "Select");
-            if (onAlbums) pm.getMenu().add(0, 4, 1, "Album size…");
-            pm.getMenu().add(0, 2, 2, "Recycle bin");
-            pm.getMenu().add(0, 3, 3, "Sync and settings");
+            if (!albumsSection()) {
+                pm.getMenu().add(0, 1, 0, "Select");
+                pm.getMenu().add(0, 5, 1, "Slideshow");
+            } else {
+                pm.getMenu().add(0, 6, 1, "Sort albums…");
+            }
+            pm.getMenu().add(0, 4, 2, "View size…");
+            pm.getMenu().add(0, 2, 3, "Recycle bin");
+            pm.getMenu().add(0, 3, 4, "Sync and settings");
             pm.setOnMenuItemClickListener(it -> {
-                if (it.getItemId() == 1) { showTab(false); pictures.startSelection(); }
-                if (it.getItemId() == 2) startActivity(new Intent(this, TrashActivity.class));
-                if (it.getItemId() == 3) startActivity(new Intent(this, SyncSettingsActivity.class));
-                if (it.getItemId() == 4) chooseAlbumSize();
+                switch (it.getItemId()) {
+                    case 1: photos.startSelection(); break;
+                    case 2: startActivity(new Intent(this, TrashActivity.class)); break;
+                    case 3: startActivity(new Intent(this, SyncSettingsActivity.class)); break;
+                    case 4: chooseSize(); break;
+                    case 5: slideshow(); break;
+                    case 6: chooseSort(); break;
+                }
                 return true;
             });
             pm.show();
@@ -184,60 +305,96 @@ public class GalleryActivity extends GridScreen {
         if (st.contains("failed") || st.contains("paused") || st.contains("needs")) more.setTextColor(0xFFE5484D);
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        render();
+    private void chooseSize() {
+        boolean alb = albumsSection();
+        String[] names = alb ? AlbumGrid.SIZE_NAMES : GalleryGrid.SIZE_NAMES;
+        int cur = alb ? albumGrid.size() : photos.size();
+        new AlertDialog.Builder(this).setTitle((alb ? "Album size" : "Picture size") + " (or pinch the grid)")
+                .setSingleChoiceItems(names, cur, (d, which) -> {
+                    if (alb) albumGrid.setSize(which); else photos.setSize(which);
+                    d.dismiss();
+                }).show();
     }
 
-    // ------------------------------------------------------------------ albums tab
-    private class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.H> {
-        class H extends RecyclerView.ViewHolder {
-            final ImageView cover;
-            final TextView name, count;
-            MediaRepo.Album album;
-            H(LinearLayout v) {
-                super(v);
-                cover = new ImageView(GalleryActivity.this);
-                cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                cover.setBackgroundColor(Ui.placeholder(GalleryActivity.this));
-                Ui.round(cover, 10);
-                GalleryGrid.SquareFrame sq = new GalleryGrid.SquareFrame(GalleryActivity.this);
-                sq.addView(cover, new FrameLayout.LayoutParams(-1, -1));
-                v.addView(sq);
-                name = Ui.label(GalleryActivity.this, "", 14, Ui.text(GalleryActivity.this), true);
-                name.setSingleLine(true);
-                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                name.setPadding(Ui.dp(GalleryActivity.this, 2), Ui.dp(GalleryActivity.this, 4), 0, 0);
-                count = Ui.label(GalleryActivity.this, "", 12, Ui.sub(GalleryActivity.this), false);
-                count.setPadding(Ui.dp(GalleryActivity.this, 2), 0, 0, 0);
-                v.addView(name);
-                v.addView(count);
-                v.setOnClickListener(x -> startActivity(new Intent(GalleryActivity.this, AlbumActivity.class)
-                        .putExtra("dir", album.dir.getPath())));
+    private void chooseSort() {
+        new AlertDialog.Builder(this).setTitle("Sort albums by")
+                .setSingleChoiceItems(Library.SORTS, Library.sort(this), (d, which) -> {
+                    Library.setSort(this, which);
+                    d.dismiss();
+                    render();
+                }).show();
+    }
+
+    private void slideshow() {
+        List<MediaRepo.Media> list = photos.items();
+        if (list.isEmpty()) return;
+        MediaRepo.viewing = new ArrayList<>(list);
+        startActivity(new Intent(this, ViewerActivity.class).putExtra("index", 0).putExtra("slideshow", true));
+    }
+
+    // ------------------------------------------------------------------ search
+    private void openSearch() {
+        beforeSearch = section;
+        section = Section.SEARCH;
+        query = "";
+        if (search == null) {
+            search = new EditText(this);
+            search.setHint("Search file or album name");
+            search.setSingleLine(true);
+            search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            search.setTextColor(Ui.text(this));
+            search.setHintTextColor(Ui.sub(this));
+            search.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                public void afterTextChanged(Editable e) { query = e.toString(); if (section == Section.SEARCH) render(); }
+            });
+        }
+        search.setText("");
+        title.setVisibility(View.GONE);
+        if (search.getParent() == null) bar.addView(search, bar.indexOfChild(title) + 1, new LinearLayout.LayoutParams(0, -2, 1));
+        render();
+        search.requestFocus();
+        getSystemService(InputMethodManager.class).showSoftInput(search, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void closeSearch(boolean back) {
+        if (search != null && search.getParent() != null) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(), 0);
+            bar.removeView(search);
+        }
+        title.setVisibility(View.VISIBLE);
+        if (back) { section = beforeSearch; render(); }
+    }
+
+    @Override public void onBackPressed() {
+        if (photos.selecting()) { photos.endSelection(); return; }
+        if (!docked && panel.getVisibility() == View.VISIBLE) { togglePanel(); return; }
+        if (section == Section.SEARCH) { closeSearch(true); return; }
+        if (section != Section.PICTURES) { go(Section.PICTURES); return; }
+        super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------ albums
+    @Override public void openAlbum(MediaRepo.Album a) {
+        startActivity(new Intent(this, AlbumActivity.class).putExtra("dir", a.dir.getPath()));
+    }
+
+    @Override public void albumMenu(MediaRepo.Album a) {
+        boolean hidden = Library.isHidden(this, a.dir);
+        String[] opts = {"Open", "Rename album", hidden ? "Show album again" : "Hide album", "Delete album (to Recycle bin)"};
+        new AlertDialog.Builder(this).setTitle(a.name).setItems(opts, (d, w) -> {
+            switch (w) {
+                case 0: openAlbum(a); break;
+                case 1: Actions.renameAlbum(this, a, this::reload); break;
+                case 2:
+                    Library.setHidden(this, a.dir, !hidden);
+                    Toast.makeText(this, hidden ? "Album shown again" : "Album hidden. Find it under Hidden albums.",
+                            Toast.LENGTH_SHORT).show();
+                    render();
+                    break;
+                case 3: Actions.deleteAlbum(this, a, this::reload); break;
             }
-        }
-
-        @NonNull @Override public H onCreateViewHolder(@NonNull ViewGroup p, int t) {
-            LinearLayout v = new LinearLayout(GalleryActivity.this);
-            v.setOrientation(LinearLayout.VERTICAL);
-            int pad = Ui.dp(GalleryActivity.this, 4);
-            v.setPadding(pad, pad, pad, Ui.dp(GalleryActivity.this, 8));
-            v.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
-            return new H(v);
-        }
-
-        @Override public void onBindViewHolder(@NonNull H h, int pos) {
-            MediaRepo.Album a = albums.get(pos);
-            h.album = a;
-            int span = albumLm.getSpanCount();
-            h.name.setText(a.name);
-            h.name.setTextSize(span >= 5 ? 11 : span == 4 ? 12.5f : 14);
-            h.count.setTextSize(span >= 5 ? 10 : 11.5f);
-            h.count.setText(a.items.size() + (a.sdCard ? "  ·  SD card" : ""));
-            int px = Math.min(480, getResources().getDisplayMetrics().widthPixels / span);
-            Thumbs.load(GalleryActivity.this, h.cover, a.cover(), Math.max(px, 160));
-        }
-
-        @Override public int getItemCount() { return albums.size(); }
+        }).show();
     }
 }
