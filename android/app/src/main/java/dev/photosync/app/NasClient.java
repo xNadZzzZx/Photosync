@@ -1,0 +1,418 @@
+package dev.photosync.app;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+
+import dev.photosync.app.core.Sync;
+
+/**
+ * Synology NAS through the File Station Web API. Same behaviour as nas.py on Windows:
+ * home address first (fast), then QuickConnect (https://ID.quickconnect.to), deletes
+ * into the NAS Recycle Bin, MD5 computed by the NAS itself and cached by size + mtime.
+ */
+public class NasClient implements Sync.Remote {
+    public interface Md5Cache {
+        String remoteMd5(String path, long size, long mtime);
+        void cacheRemoteMd5(String path, long size, long mtime, String md5);
+        void forgetRemote(String path);
+    }
+
+    public static class NasException extends IOException {
+        public final int code;
+        public NasException(String m, int code) { super(m); this.code = code; }
+    }
+
+    public static class NeedOtpException extends NasException {
+        public NeedOtpException(String m, int code) { super(m, code); }
+    }
+
+    static String QC_URL = "https://%s.quickconnect.to";
+    public static String DEVICE_NAME = "Android";      // set to the phone model by the app
+    static final String[][] APIS = {
+            {"SYNO.API.Auth", "6"}, {"SYNO.FileStation.List", "2"}, {"SYNO.FileStation.CreateFolder", "2"},
+            {"SYNO.FileStation.Upload", "2"}, {"SYNO.FileStation.Download", "2"}, {"SYNO.FileStation.Delete", "2"},
+            {"SYNO.FileStation.CopyMove", "3"}, {"SYNO.FileStation.Rename", "2"}, {"SYNO.FileStation.MD5", "2"}};
+    static final Set<Integer> SESSION_LOST = new HashSet<>(Arrays.asList(106, 107, 119));
+
+    private final List<String[]> candidates = new ArrayList<>();   // {url, timeoutMs}
+    private final String user, password, folder;
+    private final Md5Cache cache;
+    private String otp, deviceId, sid, base, via;
+    private final Map<String, String[]> apis = new HashMap<>();     // api -> {path, version}
+    private final Map<String, Sync.Entry> entries = new HashMap<>();
+
+    public NasClient(String quickConnectId, String lanUrl, String user, String password, String folder,
+                     Md5Cache cache, String deviceId, String otp) throws NasException {
+        if (lanUrl != null && !lanUrl.trim().isEmpty()) candidates.add(new String[]{strip(lanUrl.trim()), "4000"});
+        if (quickConnectId != null && !quickConnectId.trim().isEmpty()) {
+            String q = quickConnectId.trim();
+            candidates.add(new String[]{q.contains("://") ? strip(q) : String.format(QC_URL, q), "30000"});
+        }
+        if (candidates.isEmpty()) throw new NasException("No NAS address set", 0);
+        this.user = user; this.password = password; this.cache = cache;
+        this.deviceId = deviceId; this.otp = otp;
+        this.folder = "/" + folder.replaceAll("^/+|/+$", "");
+    }
+
+    private static String strip(String u) { return u.replaceAll("/+$", ""); }
+
+    public String deviceId() { return deviceId; }
+    public String via() { return via; }
+
+    // ------------------------------------------------------------------ connection
+    public NasClient connect() throws IOException {
+        StringBuilder errors = new StringBuilder();
+        StringBuilder names = new StringBuilder();
+        for (String[] a : APIS) { if (names.length() > 0) names.append(','); names.append(a[0]); }
+        for (String[] c : candidates) {
+            try {
+                URL u = new URL(c[0] + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=" + enc(names.toString()));
+                HttpURLConnection h = (HttpURLConnection) u.openConnection();
+                int t = Integer.parseInt(c[1]);
+                h.setConnectTimeout(t); h.setReadTimeout(t);
+                h.setInstanceFollowRedirects(true);
+                String body;
+                try (InputStream in = h.getInputStream()) { body = readAll(in); }
+                String finalUrl = h.getURL().toString();      // QuickConnect redirects to its relay
+                h.disconnect();
+                JSONObject info = new JSONObject(body);
+                if (!info.optBoolean("success", false)) throw new IOException("not a Synology NAS");
+                JSONObject data = info.getJSONObject("data");
+                apis.clear();
+                for (String[] a : APIS) {
+                    JSONObject o = data.optJSONObject(a[0]);
+                    if (o == null) throw new NasException("The NAS does not offer " + a[0] + " (is File Station enabled?)", 0);
+                    int v = Math.min(Integer.parseInt(a[1]), (int) o.optLong("maxVersion", 1));
+                    apis.put(a[0], new String[]{o.optString("path", "entry.cgi"), String.valueOf(v)});
+                }
+                base = finalUrl.substring(0, finalUrl.indexOf("/webapi/"));
+                via = c[0];
+                login();
+                return this;
+            } catch (NasException e) { throw e; }
+            catch (Exception e) { errors.append(c[0]).append(": ").append(e.getMessage()).append(" | "); }
+        }
+        throw new NasException("Cannot reach the NAS. " + errors, 0);
+    }
+
+    private void login() throws IOException {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("account", user); p.put("passwd", password); p.put("session", "FileStation"); p.put("format", "sid");
+        p.put("enable_device_token", "yes"); p.put("device_name", "PhotoSync-" + DEVICE_NAME);
+        if (deviceId != null && !deviceId.isEmpty()) p.put("device_id", deviceId);
+        if (otp != null && !otp.isEmpty()) p.put("otp_code", otp);
+        JSONObject res = post("SYNO.API.Auth", "login", p);
+        if (!res.optBoolean("success", false)) {
+            int code = errorCode(res);
+            String msg;
+            switch (code) {
+                case 400: msg = "wrong NAS user name or password"; break;
+                case 401: msg = "this NAS account is disabled"; break;
+                case 402: msg = "this NAS user may not use File Station"; break;
+                case 403: throw new NeedOtpException("2-step verification code needed", code);
+                case 404: throw new NeedOtpException("2-step verification code is wrong", code);
+                case 406: msg = "this NAS account must set up 2-step verification first"; break;
+                case 407: msg = "this device's IP is blocked by the NAS"; break;
+                default: msg = "NAS login failed (error " + code + ")";
+            }
+            throw new NasException(msg, code);
+        }
+        try {
+            JSONObject d = res.getJSONObject("data");
+            sid = d.getString("sid");
+            String did = d.optString("did", "");
+            if (!did.isEmpty()) deviceId = did;      // remembered: no 2-step code next time
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+        otp = null;
+    }
+
+    public void logout() {
+        if (sid == null) return;
+        try { Map<String, String> p = new HashMap<>(); p.put("session", "FileStation"); post("SYNO.API.Auth", "logout", p); }
+        catch (Exception ignored) {}
+        sid = null;
+    }
+
+    // ------------------------------------------------------------------ http
+    private Map<String, String> form(String api, String method, Map<String, String> params) {
+        Map<String, String> f = new LinkedHashMap<>();
+        f.put("api", api); f.put("version", apis.get(api)[1]); f.put("method", method);
+        f.putAll(params);
+        if (sid != null) f.put("_sid", sid);
+        return f;
+    }
+
+    private String url(String api) { return base + "/webapi/" + apis.get(api)[0]; }
+
+    private HttpURLConnection open(String api, String method, Map<String, String> params, int timeout) throws IOException {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, String> e : form(api, method, params).entrySet()) {
+            if (b.length() > 0) b.append('&');
+            b.append(enc(e.getKey())).append('=').append(enc(e.getValue()));
+        }
+        byte[] body = b.toString().getBytes(StandardCharsets.UTF_8);
+        IOException last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                HttpURLConnection h = (HttpURLConnection) new URL(url(api)).openConnection();
+                h.setConnectTimeout(30000); h.setReadTimeout(timeout);
+                h.setRequestMethod("POST"); h.setDoOutput(true);
+                h.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                h.setFixedLengthStreamingMode(body.length);
+                try (OutputStream o = h.getOutputStream()) { o.write(body); }
+                h.getResponseCode();
+                return h;
+            } catch (IOException e) {
+                last = e;
+                try { Thread.sleep(1000L << attempt); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+        }
+        throw new NasException("Network error talking to the NAS: " + last.getMessage(), 0);
+    }
+
+    private JSONObject post(String api, String method, Map<String, String> params) throws IOException {
+        HttpURLConnection h = open(api, method, params, 120000);
+        try (InputStream in = h.getInputStream()) { return new JSONObject(readAll(in)); }
+        catch (org.json.JSONException e) { throw new IOException("Unexpected NAS reply", e); }
+        finally { h.disconnect(); }
+    }
+
+    private static int errorCode(JSONObject res) {
+        JSONObject e = res.optJSONObject("error");
+        return e == null ? 0 : (int) e.optLong("code", 0);
+    }
+
+    private JSONObject call(String api, String method, Map<String, String> params) throws IOException {
+        JSONObject res = post(api, method, params);
+        if (!res.optBoolean("success", false)) {
+            int code = errorCode(res);
+            if (SESSION_LOST.contains(code)) { login(); res = post(api, method, params); }
+            if (!res.optBoolean("success", false))
+                throw new NasException("NAS " + api.substring(api.lastIndexOf('.') + 1) + "." + method
+                        + " failed (" + errorCode(res) + ")", errorCode(res));
+        }
+        JSONObject d = res.optJSONObject("data");
+        return d == null ? new JSONObject() : d;
+    }
+
+    private JSONObject task(String api, Map<String, String> params) throws IOException {
+        String tid = call(api, "start", params).optString("taskid");
+        long t0 = System.currentTimeMillis(), delay = 200;
+        Map<String, String> q = new HashMap<>();
+        q.put("taskid", tid);
+        while (true) {
+            JSONObject st = call(api, "status", q);
+            if (st.optBoolean("finished", false)) return st;
+            if (System.currentTimeMillis() - t0 > 600000) throw new NasException("NAS task timed out", 0);
+            try { Thread.sleep(delay); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            delay = Math.min(delay * 3 / 2, 2000);
+        }
+    }
+
+    private static Map<String, String> p(String... kv) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
+        return m;
+    }
+
+    private static String arr(String s) { return new JSONArray().put(s).toString(); }
+
+    // ------------------------------------------------------------------ helpers
+    private String abs(String rel) { return rel.isEmpty() ? folder : folder + "/" + rel; }
+
+    private void mkdirs(String dir) throws IOException {
+        int i = dir.lastIndexOf('/');
+        String parent = i > 0 ? dir.substring(0, i) : "/";
+        call("SYNO.FileStation.CreateFolder", "create",
+                p("folder_path", arr(parent), "name", arr(dir.substring(i + 1)), "force_parent", "true"));
+    }
+
+    private List<JSONObject> listDir(String dir) throws IOException {
+        List<JSONObject> out = new ArrayList<>();
+        int offset = 0;
+        try {
+            while (true) {
+                JSONObject d = call("SYNO.FileStation.List", "list", p("folder_path", dir,
+                        "additional", "[\"size\",\"time\"]", "offset", String.valueOf(offset), "limit", "1000"));
+                JSONArray files = d.optJSONArray("files");
+                int n = files == null ? 0 : files.length();
+                for (int i = 0; i < n; i++) out.add(files.getJSONObject(i));
+                offset += n;
+                if (n == 0 || offset >= d.optLong("total", 0)) return out;
+            }
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
+    String md5Of(String nasPath) throws IOException {
+        return task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
+    }
+
+    private long[] info(String nasPath) throws IOException {
+        try {
+            JSONObject f = call("SYNO.FileStation.List", "getinfo",
+                    p("path", arr(nasPath), "additional", "[\"size\",\"time\"]")).getJSONArray("files").getJSONObject(0);
+            JSONObject a = f.optJSONObject("additional");
+            return new long[]{a.optLong("size", 0), a.optJSONObject("time").optLong("mtime", 0)};
+        } catch (org.json.JSONException | NullPointerException e) { throw new IOException("Unexpected NAS reply", e); }
+    }
+
+    // ------------------------------------------------------------------ Remote
+    @Override public Map<String, Sync.Entry> listAll() throws IOException {
+        if (sid == null) connect();
+        try { listDir(folder); }
+        catch (NasException e) { if (e.code != 408) throw e; mkdirs(folder); }
+        List<Object[]> found = new ArrayList<>();      // {rel, size, mtime}
+        Deque<String> stack = new ArrayDeque<>();
+        stack.push("");
+        while (!stack.isEmpty()) {
+            String dir = stack.pop();
+            for (JSONObject f : listDir(abs(dir))) {
+                String name = f.optString("name");
+                if (name.startsWith(".") || name.startsWith("#") || name.equals("@eaDir")) continue;
+                String rel = dir.isEmpty() ? name : dir + "/" + name;
+                if (f.optBoolean("isdir", false)) { stack.push(rel); continue; }
+                JSONObject a = f.optJSONObject("additional");
+                long size = a == null ? 0 : a.optLong("size", 0);
+                JSONObject t = a == null ? null : a.optJSONObject("time");
+                found.add(new Object[]{rel, size, t == null ? 0L : t.optLong("mtime", 0)});
+            }
+        }
+        Map<String, String> md5s = new HashMap<>();
+        List<Object[]> todo = new ArrayList<>();
+        for (Object[] x : found) {
+            String m = cache == null ? null : cache.remoteMd5((String) x[0], (Long) x[1], (Long) x[2]);
+            if (m != null) md5s.put((String) x[0], m); else todo.add(x);
+        }
+        if (!todo.isEmpty()) {
+            ExecutorService ex = Executors.newFixedThreadPool(4);   // the NAS computes several MD5s at once
+            try {
+                List<Future<String>> fs = new ArrayList<>();
+                for (Object[] x : todo) fs.add(ex.submit(() -> md5Of(abs((String) x[0]))));
+                for (int i = 0; i < todo.size(); i++) {
+                    Object[] x = todo.get(i);
+                    String m;
+                    try { m = fs.get(i).get(); }
+                    catch (ExecutionException e) {
+                        throw e.getCause() instanceof IOException ? (IOException) e.getCause() : new IOException(e.getCause());
+                    } catch (InterruptedException e) { throw new InterruptedIOException(); }
+                    md5s.put((String) x[0], m);
+                    if (cache != null) cache.cacheRemoteMd5((String) x[0], (Long) x[1], (Long) x[2], m);
+                }
+            } finally { ex.shutdownNow(); }
+        }
+        entries.clear();
+        for (Object[] x : found) {
+            String rel = (String) x[0], m = md5s.get(rel);
+            entries.put(rel, new Sync.Entry("md5:" + m, (Long) x[1], (Long) x[2] * 1000, abs(rel), m));
+        }
+        return new HashMap<>(entries);
+    }
+
+    @Override public Sync.Entry entry(String path) { return entries.get(path); }
+
+    @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
+        String nasPath = abs(rel);
+        int i = nasPath.lastIndexOf('/');
+        String dir = nasPath.substring(0, i), name = nasPath.substring(i + 1);
+        Map<String, String> fields = form("SYNO.FileStation.Upload", "upload",
+                p("path", dir, "create_parents", "true", "overwrite", "true"));
+        fields.remove("_sid");
+        if (mtimeMs > 0) fields.put("mtime", String.valueOf(mtimeMs));
+        String boundary = "----PhotoSync" + UUID.randomUUID().toString().replace("-", "");
+        StringBuilder head = new StringBuilder();
+        for (Map.Entry<String, String> e : fields.entrySet())
+            head.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"")
+                .append(e.getKey()).append("\"\r\n\r\n").append(e.getValue()).append("\r\n");
+        head.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"")
+            .append(name.replace("\"", "%22")).append("\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        byte[] h = head.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] tail = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
+
+        HttpURLConnection c = (HttpURLConnection) new URL(url("SYNO.FileStation.Upload") + "?_sid=" + enc(sid)).openConnection();
+        c.setRequestMethod("POST"); c.setDoOutput(true);
+        c.setConnectTimeout(30000); c.setReadTimeout(900000);
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        c.setFixedLengthStreamingMode(h.length + file.length() + tail.length);
+        try (OutputStream o = c.getOutputStream(); InputStream in = new FileInputStream(file)) {
+            o.write(h);
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+            o.write(tail);
+        }
+        JSONObject res;
+        try (InputStream in = c.getInputStream()) { res = new JSONObject(readAll(in)); }
+        catch (org.json.JSONException e) { throw new IOException("Unexpected NAS reply", e); }
+        finally { c.disconnect(); }
+        if (!res.optBoolean("success", false)) {
+            int code = errorCode(res);
+            if (SESSION_LOST.contains(code)) { login(); return upload(file, rel, mtimeMs); }
+            throw new NasException("Upload to NAS failed (" + code + ")", code);
+        }
+        String md5 = md5Of(nasPath);                  // verify what the NAS actually stored
+        long[] si = info(nasPath);
+        if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
+        Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
+        entries.put(rel, e);
+        return e;
+    }
+
+    @Override public void download(Sync.Entry e, File dest) throws IOException {
+        HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(e.id), "mode", "download"), 900000);
+        try {
+            String ct = h.getContentType();
+            if (ct != null && ct.contains("json")) throw new NasException("Download from NAS failed", 0);
+            try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+        } finally { h.disconnect(); }
+    }
+
+    @Override public void trash(String path) throws IOException {
+        Sync.Entry e = entries.remove(path);
+        task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
+        if (cache != null) cache.forgetRemote(path);
+    }
+
+    @Override public void move(String src, String dst) throws IOException {
+        Sync.Entry e = entries.get(src);
+        int i = e.id.lastIndexOf('/');
+        String srcDir = e.id.substring(0, i), srcName = e.id.substring(i + 1);
+        String dstPath = abs(dst);
+        int j = dstPath.lastIndexOf('/');
+        String dstDir = dstPath.substring(0, j), dstName = dstPath.substring(j + 1);
+        String cur = e.id;
+        if (!dstDir.equals(srcDir)) {
+            mkdirs(dstDir);
+            task("SYNO.FileStation.CopyMove", p("path", arr(cur), "dest_folder_path", dstDir,
+                    "overwrite", "false", "remove_src", "true"));
+            cur = dstDir + "/" + srcName;
+        }
+        if (!dstName.equals(srcName))
+            call("SYNO.FileStation.Rename", "rename", p("path", arr(cur), "name", arr(dstName)));
+        long[] si = info(dstPath);
+        if (cache != null) { cache.forgetRemote(src); cache.cacheRemoteMd5(dst, si[0], si[1], e.md5); }
+        entries.remove(src);
+        entries.put(dst, new Sync.Entry(e.hash, si[0], si[1] * 1000, dstPath, e.md5));
+    }
+
+    // ------------------------------------------------------------------ util
+    private static String enc(String s) {
+        try { return URLEncoder.encode(s, "UTF-8"); } catch (UnsupportedEncodingException e) { throw new RuntimeException(e); }
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) > 0; ) bo.write(buf, 0, n);
+        return bo.toString("UTF-8");
+    }
+}

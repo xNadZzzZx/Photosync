@@ -32,13 +32,7 @@ public class SyncWorker extends Worker {
     public SyncWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
 
     // ------------------------------------------------------------------ settings
-    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("photosync", Context.MODE_PRIVATE); }
-
-    static String localFolder(Context c) {
-        return prefs(c).getString("local", new File(Environment.getExternalStorageDirectory(), "DCIM/Camera").getPath());
-    }
-
-    static String driveFolder(Context c) { return prefs(c).getString("drive", "PhotoSync/Camera"); }
+    static SharedPreferences prefs(Context c) { return Prefs.get(c); }
 
     static void schedule(Context c) {
         boolean wifi = prefs(c).getBoolean("wifi_only", true);
@@ -79,58 +73,85 @@ public class SyncWorker extends Worker {
     @NonNull @Override public Result doWork() {
         Context c = getApplicationContext();
         if (!LOCK.tryLock()) return Result.success();   // a sync is already running
-        SqliteState state = null;
         try {
             if (!Environment.isExternalStorageManager()) {
-                status(c, "Needs \"All files access\" - open PhotoSync, step 1");
+                status(c, "Needs \"All files access\" - open Sync settings");
                 return Result.success();
             }
             boolean dry = getInputData().getBoolean(KEY_DRY, false);
             try { setForegroundAsync(foregroundInfo(c)).get(); } catch (Exception ignored) { /* runs anyway */ }
             status(c, "Syncing...");
 
-            File root = new File(localFolder(c));
-            File trash = new File(Environment.getExternalStorageDirectory(), "PhotoSync-Trash");
-            if (trash.mkdirs()) new File(trash, ".nomedia").createNewFile();
-            state = new SqliteState(c);
-            LocalFolder local = new LocalFolder(root, trash, state, files -> scanMedia(c, files));
-            DriveClient drive = new DriveClient(Auth.background(c), driveFolder(c));
-
-            Map<String, Sync.Entry> L = local.scan(), R = drive.listAll();
-            Map<String, String> S = state.all();
-            List<Sync.Action> actions = Sync.plan(L, R, S, state.md5s());
-            List<Sync.Action> work = new ArrayList<>();
-            for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
-
-            if (dry) {
-                log(c, "Preview: " + L.size() + " on phone, " + R.size() + " on Drive, " + work.size() + " changes");
-                for (Sync.Action a : work) log(c, "  would " + a);
-                status(c, "Preview done - " + work.size() + " changes (see log)");
-                return Result.success();
+            LinkedHashMap<String, File> roots = Prefs.folders(c);
+            for (Map.Entry<String, File> r : roots.entrySet()) {
+                boolean standard = r.getKey().equals("DCIM") || r.getKey().equals("Pictures");
+                if (standard) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
             }
-            boolean allow = prefs(c).getBoolean("allow_mass_delete_once", false);
-            if (!allow) Sync.checkSafety(actions, Math.max(S.size(), 1), 20, 0.25);
-            prefs(c).edit().putBoolean("allow_mass_delete_once", false).apply();
-
-            String device = Build.MODEL.replace(' ', '-');
-            String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new Date());
-            Map<String, Integer> counts = Sync.execute(actions, local, drive, state, device, stamp, line -> log(c, line));
-            counts.remove("record"); counts.remove("forget");
+            List<String> results = new ArrayList<>();
+            boolean anyTarget = false;
+            if (Prefs.googleOn(c) && prefs(c).getBoolean("signed_in", false)) {
+                anyTarget = true;
+                results.add(syncTarget(c, "google", "Drive", roots, dry));
+            }
+            if (Prefs.nasOn(c) && !Prefs.nasUser(c).isEmpty()) {
+                anyTarget = true;
+                results.add(syncTarget(c, "nas", "NAS", roots, dry));
+            }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
-            status(c, "Last sync " + done + (counts.isEmpty() ? " - up to date" : " - " + counts));
-            return Result.success();
-        } catch (Sync.MassDeleteException e) {
-            status(c, e.getMessage());
-            log(c, e.getMessage());
-            notifyUser(c, "PhotoSync paused", e.getMessage());
-            return Result.success();
-        } catch (Exception e) {
-            status(c, "Sync failed, will retry: " + e.getMessage());
-            log(c, "Sync failed: " + e.getMessage());
+            status(c, anyTarget ? (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
+                    : "Nothing to sync with - turn on Google Drive or the NAS");
             return Result.success();
         } finally {
-            if (state != null) state.close();
             LOCK.unlock();
+        }
+    }
+
+    /** Syncs every folder with one target; returns a one-line result. Errors never stop the other target. */
+    private String syncTarget(Context c, String name, String label, Map<String, File> roots, boolean dry) {
+        SqliteState state = new SqliteState(c, name);
+        NasClient nas = null;
+        try {
+            LocalFolder local = new LocalFolder(roots, Prefs.trash(), state, files -> scanMedia(c, files));
+            Sync.Remote remote;
+            if (name.equals("nas")) {
+                remote = nas = Prefs.nas(c, state, null).connect();
+                String did = nas.deviceId();
+                if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
+            } else {
+                remote = new DriveClient(Auth.background(c), Prefs.driveFolder(c));
+            }
+            Map<String, Sync.Entry> L = local.scan();
+            Map<String, Sync.Entry> R = Sync.within(remote.listAll(), local::covers);   // other PC folders are left alone
+            Map<String, String> S = Sync.within(state.all(), local::covers);
+            List<Sync.Action> actions = Sync.plan(L, R, S, Sync.within(state.md5s(), local::covers));
+            List<Sync.Action> work = new ArrayList<>();
+            for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
+            if (dry) {
+                log(c, label + " preview: " + L.size() + " on phone, " + R.size() + " there, " + work.size() + " changes");
+                for (Sync.Action a : work) log(c, "  " + label + " would " + a);
+                return label + ": " + work.size() + " changes (see log)";
+            }
+            boolean allow = prefs(c).getBoolean("allow_mass_delete_once_" + name, false);
+            if (!allow) Sync.checkSafety(actions, Math.max(S.size(), 1), 20, 0.25);
+            prefs(c).edit().putBoolean("allow_mass_delete_once_" + name, false).apply();
+            String device = Build.MODEL.replace(' ', '-');
+            String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new Date());
+            Map<String, Integer> counts = Sync.execute(actions, local, remote, state, device, stamp, line -> log(c, label + ": " + line));
+            counts.remove("record"); counts.remove("forget");
+            return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
+                    + ": " + (counts.isEmpty() ? "up to date" : counts.toString());
+        } catch (Sync.MassDeleteException e) {
+            log(c, label + ": " + e.getMessage());
+            notifyUser(c, "PhotoSync paused (" + label + ")", e.getMessage());
+            return label + ": paused - " + e.getMessage();
+        } catch (NasClient.NeedOtpException e) {
+            return label + ": needs a 2-step code - open Sync settings and tap Connect";
+        } catch (Exception e) {
+            log(c, label + " sync failed: " + e.getMessage());
+            return label + ": failed, will retry (" + e.getMessage() + ")";
+        } finally {
+            if (nas != null) nas.logout();
+            state.close();
         }
     }
 

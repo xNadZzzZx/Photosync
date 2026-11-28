@@ -10,46 +10,52 @@ import java.util.*;
 
 import dev.photosync.app.core.Sync;
 
-/** Last-synced SHA-256 per path and the hash cache, in SQLite. */
-public class SqliteState extends SQLiteOpenHelper implements Sync.StateStore {
+/**
+ * SQLite store, one instance per sync target ("google", "nas"):
+ * - hashcache: SHA-256/MD5 of phone files by size + mtime, shared by all targets
+ * - synced_<target>: last-synced hash per path for this target
+ * - rcache_<target>: NAS MD5s by size + mtime, so the NAS computes each only once
+ */
+public class SqliteState extends SQLiteOpenHelper implements Sync.StateStore, NasClient.Md5Cache {
     private final SQLiteDatabase db;
+    private final String t, rc;
 
-    public SqliteState(Context ctx) {
-        super(ctx, "photosync-sha256.db", null, 1);
+    public SqliteState(Context ctx, String target) {
+        super(ctx, "photosync-v3.db", null, 1);
+        if (!target.matches("[a-z0-9_]+")) throw new IllegalArgumentException(target);
+        t = "synced_" + target;
+        rc = "rcache_" + target;
         db = getWritableDatabase();
+        db.execSQL("CREATE TABLE IF NOT EXISTS " + t + " (path TEXT PRIMARY KEY, hash TEXT NOT NULL, md5 TEXT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS " + rc + " (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, md5 TEXT)");
         db.beginTransaction();
     }
 
     @Override public void onCreate(SQLiteDatabase d) {
-        d.execSQL("CREATE TABLE synced (path TEXT PRIMARY KEY, hash TEXT NOT NULL, md5 TEXT)");
         d.execSQL("CREATE TABLE hashcache (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, sha256 TEXT, md5 TEXT)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase d, int o, int n) {}
 
-    @Override public Map<String, String> all() {
+    private Map<String, String> pairs(String sql) {
         Map<String, String> m = new HashMap<>();
-        try (Cursor c = db.rawQuery("SELECT path, hash FROM synced", null)) {
+        try (Cursor c = db.rawQuery(sql, null)) {
             while (c.moveToNext()) m.put(c.getString(0), c.getString(1));
         }
         return m;
     }
 
-    @Override public Map<String, String> md5s() {
-        Map<String, String> m = new HashMap<>();
-        try (Cursor c = db.rawQuery("SELECT path, md5 FROM synced", null)) {
-            while (c.moveToNext()) m.put(c.getString(0), c.getString(1));
-        }
-        return m;
-    }
+    @Override public Map<String, String> all() { return pairs("SELECT path, hash FROM " + t); }
+
+    @Override public Map<String, String> md5s() { return pairs("SELECT path, md5 FROM " + t); }
 
     @Override public void set(String path, String hash, String md5) {
         ContentValues v = new ContentValues();
         v.put("path", path); v.put("hash", hash); v.put("md5", md5);
-        db.insertWithOnConflict("synced", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+        db.insertWithOnConflict(t, null, v, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
-    @Override public void remove(String path) { db.delete("synced", "path = ?", new String[]{path}); }
+    @Override public void remove(String path) { db.delete(t, "path = ?", new String[]{path}); }
 
     @Override public String[] cachedHash(String path, long size, long mtime) {
         try (Cursor c = db.rawQuery("SELECT sha256, md5 FROM hashcache WHERE path = ? AND size = ? AND mtime = ?",
@@ -71,6 +77,22 @@ public class SqliteState extends SQLiteOpenHelper implements Sync.StateStore {
         }
         for (String p : gone) db.delete("hashcache", "path = ?", new String[]{p});
     }
+
+    // --- NAS checksum cache
+    @Override public String remoteMd5(String path, long size, long mtime) {
+        try (Cursor c = db.rawQuery("SELECT md5 FROM " + rc + " WHERE path = ? AND size = ? AND mtime = ?",
+                new String[]{path, String.valueOf(size), String.valueOf(mtime)})) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
+    }
+
+    @Override public synchronized void cacheRemoteMd5(String path, long size, long mtime, String md5) {
+        ContentValues v = new ContentValues();
+        v.put("path", path); v.put("size", size); v.put("mtime", mtime); v.put("md5", md5);
+        db.insertWithOnConflict(rc, null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    @Override public void forgetRemote(String path) { db.delete(rc, "path = ?", new String[]{path}); }
 
     @Override public void commit() {
         db.setTransactionSuccessful();

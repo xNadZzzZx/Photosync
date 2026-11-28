@@ -5,19 +5,31 @@ import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-/** The phone folder (e.g. DCIM/Camera), read and written with plain file access. */
+/**
+ * The phone folders, read and written with plain file access.
+ * Several folders can be synced at once: each gets a name ("DCIM", "Pictures")
+ * that becomes the first part of its sync paths, e.g. "DCIM/Camera/IMG_1.jpg".
+ * A single folder under the name "" is synced without a prefix.
+ */
 public class LocalFolder implements Sync.Local {
     public interface Changed { void files(List<File> changed); }
 
     public static final String TEMP_SUFFIX = ".photosync-part";
-    private final File root, trashRoot;
+    private final Map<String, File> roots;
+    private final File trashRoot;
     private final Sync.StateStore state;
     private final Changed onChanged;   // lets Android tell the Gallery about changes
     private final Map<String, Sync.Entry> entries = new HashMap<>();
 
-    public LocalFolder(File root, File trashRoot, Sync.StateStore state, Changed onChanged) {
-        this.root = root; this.trashRoot = trashRoot; this.state = state; this.onChanged = onChanged;
+    public LocalFolder(Map<String, File> roots, File trashRoot, Sync.StateStore state, Changed onChanged) {
+        this.roots = new LinkedHashMap<>(roots); this.trashRoot = trashRoot; this.state = state; this.onChanged = onChanged;
     }
+
+    public LocalFolder(File root, File trashRoot, Sync.StateStore state, Changed onChanged) {
+        this(Collections.singletonMap("", root), trashRoot, state, onChanged);
+    }
+
+    public Set<String> names() { return roots.keySet(); }
 
     public static boolean skipped(String name) {
         String n = name.toLowerCase(Locale.ROOT);
@@ -42,9 +54,11 @@ public class LocalFolder implements Sync.Local {
     }
 
     @Override public Map<String, Sync.Entry> scan() throws IOException {
-        if (!root.isDirectory()) throw new FileNotFoundException("Phone folder not found: " + root);
+        for (File r : roots.values())     // e.g. SD card not mounted: never treat that as "everything deleted"
+            if (!r.isDirectory()) throw new FileNotFoundException("Phone folder not found: " + r);
         entries.clear();
-        walk(root, "");
+        for (Map.Entry<String, File> r : roots.entrySet())
+            walk(r.getValue(), r.getKey().isEmpty() ? "" : r.getKey() + "/");
         state.pruneCache(entries.keySet());
         state.commit();
         return new HashMap<>(entries);
@@ -68,10 +82,23 @@ public class LocalFolder implements Sync.Local {
 
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
-    @Override public File file(String path) { return new File(root, path); }
+    @Override public File file(String path) {
+        if (roots.containsKey("")) return new File(roots.get(""), path);
+        int i = path.indexOf('/');
+        File r = i > 0 ? roots.get(path.substring(0, i)) : null;
+        if (r == null) throw new IllegalArgumentException("Not in a synced folder: " + path);
+        return new File(r, path.substring(i + 1));
+    }
+
+    /** True if a sync path belongs to one of these folders. */
+    public boolean covers(String path) {
+        if (roots.containsKey("")) return true;
+        int i = path.indexOf('/');
+        return i > 0 && roots.containsKey(path.substring(0, i));
+    }
 
     @Override public File tempFile(String path) throws IOException {
-        File t = new File(root, path + TEMP_SUFFIX);
+        File t = new File(file(path).getPath() + TEMP_SUFFIX);
         mkdirs(t.getParentFile());
         return t;
     }

@@ -64,7 +64,8 @@ class Device:
         self.root = os.path.join(base, name)
         os.makedirs(self.root)
         self.name = name
-        self.state = State(os.path.join(base, name + ".db"))
+        self.db = State(os.path.join(base, name + ".db"))
+        self.state = self.db.target("google")
         self.drive = drive
         self.log = []
 
@@ -90,7 +91,7 @@ class Device:
         return out
 
     def sync(self, safety=True):
-        local = LocalFS(self.root, self.state)
+        local = LocalFS(self.root, self.db)
         L, R, S = local.scan(), self.drive.list_all(), self.state.all()
         actions = plan(L, R, S, self.state.md5s())
         if safety:

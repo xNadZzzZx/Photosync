@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """PhotoSync for Windows - two-way sync between a PC folder and a Google Drive
-folder, comparing files by SHA-256.
+folder and/or a Synology NAS folder, comparing files by SHA-256.
 
     photosync install            set up, preview, then sync in the background from every login
     photosync sync               sync once now
     photosync sync --dry-run     show what would happen, change nothing
     photosync status             settings, background state and the last log lines
     photosync uninstall          stop background sync and remove it from startup
-    photosync setup              change folders or sign in again
+    photosync setup              change folders, Google Drive or NAS settings
     photosync run                the background loop itself (started by install)
 
 (From source: python cli.py <command>.)
@@ -30,13 +30,23 @@ sys.path.insert(0, HERE)
 from photosync.engine import plan, execute, check_safety, MassDeleteError  # noqa: E402
 from photosync.state import State  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
-from photosync.drive import Auth, Drive  # noqa: E402
+from photosync.drive import Auth, Drive, DriveError  # noqa: E402
+from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
+from photosync import secret  # noqa: E402
 
 APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
 CONFIG = os.path.join(APP_DIR, "config.json")
 DEFAULTS = {
     "local_folder": os.path.join(os.path.expanduser("~"), "Pictures", "PhotoSync"),
-    "drive_folder": "PhotoSync/Camera",
+    "google_enabled": True,
+    "drive_folder": "PhotoSync",
+    "nas_enabled": False,
+    "nas_quickconnect_id": "",
+    "nas_lan_url": "",
+    "nas_user": "",
+    "nas_password": "",
+    "nas_device_id": "",
+    "nas_folder": "/photo/PhotoSync",
     "interval_minutes": 5,
     "device_name": socket.gethostname(),
     "max_deletes_without_asking": 20,
@@ -78,7 +88,7 @@ def client_secret_path():
     for p in (SECRET, os.path.join(HERE, "client_secret.json")):
         if os.path.exists(p):
             return p
-    sys.exit("Google key not found. Run:  photosync setup  (README, step 1).")
+    raise DriveError("Google key not found. Run:  photosync setup  (README, step 1).")
 
 
 def ask_for_client_secret():
@@ -103,23 +113,82 @@ def auth():
     return Auth(client_secret_path(), os.path.join(APP_DIR, "token.json"))
 
 
+def ask(prompt, current):
+    v = input(f"{prompt} [{current}]: ").strip().strip('"')
+    return v or current
+
+
+def yes(prompt, default):
+    v = input(f"{prompt} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    return default if not v else v in ("y", "yes")
+
+
+def make_nas(cfg, state=None, otp=None, password=None):
+    return Nas(cfg["nas_quickconnect_id"], cfg["nas_lan_url"], cfg["nas_user"],
+               password if password is not None else secret.unprotect(cfg["nas_password"]),
+               cfg["nas_folder"], state, cfg["nas_device_id"] or None, otp)
+
+
+def setup_nas(cfg):
+    import getpass
+    print("\nSynology NAS (tip: make a NAS user that can only access the photo folder)")
+    cfg["nas_quickconnect_id"] = ask("QuickConnect ID (the part before .quickconnect.to)", cfg["nas_quickconnect_id"])
+    cfg["nas_lan_url"] = ask("Home address of the NAS, optional, faster at home (e.g. http://192.168.1.20:5000)",
+                             cfg["nas_lan_url"] or "none")
+    if cfg["nas_lan_url"].lower() in ("none", "-"):
+        cfg["nas_lan_url"] = ""
+    cfg["nas_user"] = ask("NAS user name", cfg["nas_user"])
+    cfg["nas_folder"] = "/" + ask("NAS folder (shared folder + path, same as on the phone)", cfg["nas_folder"]).strip("/")
+    while True:
+        pw = getpass.getpass("NAS password (not shown while typing; Enter keeps the saved one): ")
+        if not pw and cfg["nas_password"]:
+            pw = secret.unprotect(cfg["nas_password"])
+        otp = None
+        while True:
+            try:
+                n = make_nas(cfg, otp=otp, password=pw).connect()
+                break
+            except NeedOtp as e:
+                otp = input(f"{e}. Enter the 6-digit code from your authenticator app: ").strip()
+            except NasError as e:
+                print(f"Could not connect: {e}")
+                n = None
+                break
+        if n:
+            cfg["nas_password"] = secret.protect(pw)
+            cfg["nas_device_id"] = n.device_id or ""
+            print(f"Connected to the NAS via {n.via}.")
+            n.logout()
+            return True
+        if not yes("Try again?", True):
+            return False
+
+
 def cmd_setup(args):
     cfg = load_config()
     print("PhotoSync setup - press Enter to keep the value in [brackets].\n")
-    ask_for_client_secret()
-    v = input(f"Folder on this PC to sync [{cfg['local_folder']}]: ").strip().strip('"')
-    if v:
-        cfg["local_folder"] = v
-    v = input(f"Google Drive folder (same one the phone uses) [{cfg['drive_folder']}]: ").strip()
-    if v:
-        cfg["drive_folder"] = v.strip("/")
-    v = input(f"Sync every how many minutes [{cfg['interval_minutes']}]: ").strip()
-    if v:
-        cfg["interval_minutes"] = max(1, int(v))
+    cfg["local_folder"] = ask("Folder on this PC to sync", cfg["local_folder"])
     os.makedirs(cfg["local_folder"], exist_ok=True)
+
+    cfg["google_enabled"] = yes("\nSync with Google Drive?", cfg["google_enabled"])
+    if cfg["google_enabled"]:
+        ask_for_client_secret()
+        cfg["drive_folder"] = ask("Google Drive folder (same one the phone uses)", cfg["drive_folder"]).strip("/")
+        signed_in = os.path.exists(os.path.join(APP_DIR, "token.json"))
+        if not signed_in or yes("Sign in to Google again?", False):
+            save_config(cfg)
+            auth().sign_in()
+
+    cfg["nas_enabled"] = yes("\nSync with your Synology NAS?", cfg["nas_enabled"])
+    if cfg["nas_enabled"] and not setup_nas(cfg):
+        cfg["nas_enabled"] = False
+        print("NAS sync left off. Run  photosync setup  again to retry.")
+
+    if not cfg["google_enabled"] and not cfg["nas_enabled"]:
+        print("\nNeither Google Drive nor the NAS is on, so there is nothing to sync with.")
+    cfg["interval_minutes"] = max(1, int(ask("\nSync every how many minutes", cfg["interval_minutes"])))
     save_config(cfg)
-    auth().sign_in()
-    print("\nSigned in. Settings saved to", CONFIG)
+    print("\nSettings saved to", CONFIG)
 
 
 class Lock:
@@ -144,30 +213,57 @@ class Lock:
             os.remove(self.path)
 
 
+def targets(cfg, db):
+    """The places this PC syncs with, each with its own sync history."""
+    out = []
+    if cfg["google_enabled"]:
+        out.append(("Google Drive", "google", lambda ts: Drive(auth(), cfg["drive_folder"])))
+    if cfg["nas_enabled"]:
+        out.append(("NAS", "nas", lambda ts: make_nas(cfg, ts)))
+    return out
+
+
 def sync_once(cfg, dry_run=False, allow_mass_delete=False):
     with Lock() as lk:
         if lk is None:
             log.info("Another sync is already running; skipping.")
             return
-        state = State(os.path.join(APP_DIR, "state-sha256.db"))
-        local = LocalFS(cfg["local_folder"], state, os.path.join(APP_DIR, "trash"))
-        drive = Drive(auth(), cfg["drive_folder"])
-        t0 = time.time()
-        L, R, S = local.scan(), drive.list_all(), state.all()
-        actions = plan(L, R, S, state.md5s())
-        work = [a for a in actions if a.kind not in ("record", "forget")]
-        if dry_run:
-            print(f"{len(L)} local files, {len(R)} on Drive. Would do {len(work)} changes:")
-            for a in work:
-                print(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
-            return
-        if not allow_mass_delete:
-            check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
-        counts = execute(actions, local, drive, state, cfg["device_name"].replace(" ", "-"),
-                         time.strftime("%Y%m%d-%H%M"), log.info)
-        if work:
-            log.info(f"Sync finished in {time.time() - t0:.0f}s: " +
-                     ", ".join(f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))
+        db = State(os.path.join(APP_DIR, "state-sha256.db"))
+        blocked = []
+        try:
+            for label, name, make in targets(cfg, db):
+                ts = db.target(name)
+                remote = None
+                try:
+                    local = LocalFS(cfg["local_folder"], db, os.path.join(APP_DIR, "trash"))
+                    remote = make(ts)
+                    t0 = time.time()
+                    L, R, S = local.scan(), remote.list_all(), ts.all()
+                    actions = plan(L, R, S, ts.md5s())
+                    work = [a for a in actions if a.kind not in ("record", "forget")]
+                    if dry_run:
+                        print(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
+                        for a in work:
+                            print(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
+                        continue
+                    if not allow_mass_delete:
+                        check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
+                    counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
+                                     time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"))
+                    if work:
+                        log.info(f"[{label}] sync finished in {time.time() - t0:.0f}s: " + ", ".join(
+                            f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))
+                except MassDeleteError as e:
+                    blocked.append(f"{label}: {e}")
+                except Exception as e:       # one target down (offline, Google blocked...) - keep the other going
+                    log.warning(f"[{label}] sync failed, will retry: {e}")
+                finally:
+                    if hasattr(remote, "logout"):
+                        remote.logout()
+        finally:
+            db.close()
+        if blocked:
+            raise MassDeleteError(" / ".join(blocked))
 
 
 def cmd_sync(args):
@@ -182,7 +278,8 @@ def cmd_run(args):
     cfg = load_config()
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
-    log.info(f"PhotoSync running: {cfg['local_folder']} <-> Drive:/{cfg['drive_folder']} every {cfg['interval_minutes']} min")
+    with_ = [label for label, _, _ in targets(cfg, None)]
+    log.info(f"PhotoSync running: {cfg['local_folder']} <-> {' + '.join(with_) or 'nothing'} every {cfg['interval_minutes']} min")
     while True:
         try:
             sync_once(cfg)
@@ -252,7 +349,7 @@ def set_autostart(on):
 def cmd_install(args):
     if sys.platform != "win32":
         sys.exit("install is for Windows. Use  photosync run  to sync in the foreground.")
-    if not os.path.exists(CONFIG) or not os.path.exists(os.path.join(APP_DIR, "token.json")):
+    if not os.path.exists(CONFIG):
         cmd_setup(args)
     print("\nPreview of the next sync (nothing is changed yet):")
     sync_once(load_config(), dry_run=True)
@@ -277,7 +374,8 @@ def cmd_uninstall(args):
 
 def cmd_status(args):
     cfg = load_config()
-    print(json.dumps(cfg, indent=2))
+    shown = {k: ("(saved, encrypted)" if k == "nas_password" and v else v) for k, v in cfg.items()}
+    print(json.dumps(shown, indent=2))
     print("\nBackground sync:", "running" if background_pid() else "not running")
     p = os.path.join(APP_DIR, "photosync.log")
     if os.path.exists(p):

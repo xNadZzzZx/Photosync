@@ -1,0 +1,359 @@
+"""Synology NAS access through the File Station Web API (the same API that the
+DS file app and File Station use), with the Python standard library only.
+
+Connection: the home address (if set) is tried first because it is fast,
+then QuickConnect (https://<ID>.quickconnect.to), which works from anywhere.
+Deletes go through File Station, so they land in the shared folder's
+Recycle Bin when that is turned on in DSM.
+
+The NAS keeps no checksums, so the MD5 of a NAS file is computed by the NAS
+itself (a File Station MD5 task, no download) and cached by size + mtime.
+"""
+import json
+import os
+import socket
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from .engine import Entry
+
+QC_URL = "https://{}.quickconnect.to"
+APIS = {  # api -> version we use (lowered to what the NAS offers)
+    "SYNO.API.Auth": 6, "SYNO.FileStation.List": 2, "SYNO.FileStation.CreateFolder": 2,
+    "SYNO.FileStation.Upload": 2, "SYNO.FileStation.Download": 2, "SYNO.FileStation.Delete": 2,
+    "SYNO.FileStation.CopyMove": 3, "SYNO.FileStation.Rename": 2, "SYNO.FileStation.MD5": 2,
+}
+AUTH_ERRORS = {
+    400: "wrong NAS user name or password", 401: "this NAS account is disabled",
+    402: "this NAS user has no permission to use File Station", 403: "2-step verification code needed",
+    404: "2-step verification code is wrong", 406: "this NAS account must set up 2-step verification first",
+    407: "this device's IP is blocked by the NAS", 408: "the NAS password has expired and must be changed",
+}
+FS_ERRORS = {
+    105: "no permission", 119: "session expired", 400: "invalid parameter", 401: "unknown error of file operation",
+    407: "operation not permitted", 408: "no such file or folder", 414: "file already exists",
+    415: "disk quota exceeded", 416: "no space left on the NAS",
+}
+SESSION_LOST = {106, 107, 119}
+
+
+class NasError(Exception):
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
+
+
+class NeedOtp(NasError):
+    pass
+
+
+class Nas:
+    def __init__(self, quickconnect_id: str, lan_url: str, user: str, password: str,
+                 folder: str, state=None, device_id: str = None, otp: str = None):
+        self.candidates = []
+        if lan_url:
+            self.candidates.append((lan_url.rstrip("/"), 4))
+        if quickconnect_id:
+            qc = quickconnect_id.strip()
+            self.candidates.append((qc.rstrip("/") if "://" in qc else QC_URL.format(qc), 30))
+        if not self.candidates:
+            raise NasError("No NAS address set")
+        self.user, self.password, self.otp = user, password, otp
+        self.device_id = device_id
+        self.folder = "/" + folder.strip("/")
+        self.state = state            # TargetState: caches NAS MD5s
+        self.base = None
+        self.apis = {}
+        self.sid = None
+        self.via = None
+        self.entries: dict[str, Entry] = {}
+
+    # ------------------------------------------------------------------ connection
+    def connect(self):
+        errors = []
+        for url, timeout in self.candidates:
+            try:
+                q = urllib.parse.urlencode({"api": "SYNO.API.Info", "version": 1, "method": "query",
+                                            "query": ",".join(APIS)})
+                with urllib.request.urlopen(f"{url}/webapi/query.cgi?{q}", timeout=timeout) as r:
+                    final = r.geturl()          # QuickConnect redirects to its relay host
+                    info = json.load(r)
+                if not info.get("success"):
+                    raise NasError("not a Synology NAS")
+                self.base = final.split("/webapi/")[0]
+                self.apis = info["data"]
+                self.via = url
+                break
+            except (OSError, ValueError, NasError) as e:
+                errors.append(f"{url}: {e}")
+        else:
+            raise NasError("Cannot reach the NAS. " + " | ".join(errors))
+        missing = [a for a in APIS if a not in self.apis]
+        if missing:
+            raise NasError("The NAS does not offer " + ", ".join(missing) + " (is File Station enabled?)")
+        self._login()
+        return self
+
+    def _login(self):
+        p = {"account": self.user, "passwd": self.password, "session": "FileStation", "format": "sid",
+             "enable_device_token": "yes", "device_name": "PhotoSync-" + socket.gethostname()}
+        if self.device_id:
+            p["device_id"] = self.device_id
+        if self.otp:
+            p["otp_code"] = self.otp
+        res = self._raw("SYNO.API.Auth", "login", p)
+        if not res.get("success"):
+            code = res.get("error", {}).get("code")
+            msg = AUTH_ERRORS.get(code, f"NAS login failed (error {code})")
+            raise (NeedOtp if code in (403, 404) else NasError)(msg, code)
+        self.sid = res["data"]["sid"]
+        if res["data"].get("did"):
+            self.device_id = res["data"]["did"]   # remembered: no 2-step code next time
+        self.otp = None
+
+    def logout(self):
+        if self.sid:
+            try:
+                self._raw("SYNO.API.Auth", "logout", {"session": "FileStation"})
+            except Exception:
+                pass
+            self.sid = None
+
+    def _url(self, api):
+        return f"{self.base}/webapi/{self.apis[api]['path']}"
+
+    def _form(self, api, method, params):
+        v = min(APIS[api], int(self.apis[api]["maxVersion"]))
+        d = {"api": api, "version": v, "method": method}
+        d.update(params)
+        if self.sid:
+            d["_sid"] = self.sid
+        return d
+
+    def _raw(self, api, method, params, raw=False, timeout=120):
+        """POST (keeps passwords and paths out of URLs)."""
+        body = urllib.parse.urlencode(self._form(api, method, params)).encode()
+        req = urllib.request.Request(self._url(api), body, method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        for attempt in range(4):
+            try:
+                r = urllib.request.urlopen(req, timeout=timeout)
+                if raw:
+                    return r
+                with r:
+                    return json.load(r)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                if attempt == 3:
+                    raise NasError(f"Network error talking to the NAS: {e}")
+                time.sleep(2 ** attempt)
+
+    def _call(self, api, method, params, retry=True):
+        res = self._raw(api, method, params)
+        if res.get("success"):
+            return res.get("data", {})
+        code = res.get("error", {}).get("code")
+        if code in SESSION_LOST and retry:
+            self._login()
+            return self._call(api, method, params, retry=False)
+        raise NasError(f"NAS {api.split('.')[-1]}.{method}: {FS_ERRORS.get(code, 'error')} ({code})", code)
+
+    def _task(self, api, params, status_key="finished", timeout=600):
+        """Start a File Station background task and wait for it."""
+        tid = self._call(api, "start", params)["taskid"]
+        t0, delay = time.time(), 0.2
+        while True:
+            st = self._call(api, "status", {"taskid": tid})
+            if st.get(status_key):
+                return st
+            if time.time() - t0 > timeout:
+                raise NasError(f"NAS task {api} timed out")
+            time.sleep(delay)
+            delay = min(delay * 1.5, 2)
+
+    # ------------------------------------------------------------------ helpers
+    def _abs(self, rel):
+        return f"{self.folder}/{rel}" if rel else self.folder
+
+    def _mkdirs(self, nas_dir):
+        parent, name = nas_dir.rsplit("/", 1)
+        self._call("SYNO.FileStation.CreateFolder", "create",
+                   {"folder_path": json.dumps([parent or "/"]), "name": json.dumps([name]), "force_parent": "true"})
+
+    def _list_dir(self, nas_dir):
+        offset, out = 0, []
+        while True:
+            d = self._call("SYNO.FileStation.List", "list",
+                           {"folder_path": nas_dir, "additional": json.dumps(["size", "time"]),
+                            "offset": offset, "limit": 1000})
+            files = d.get("files", [])
+            out += files
+            offset += len(files)
+            if not files or offset >= d.get("total", 0):
+                return out
+
+    def md5_of(self, nas_path):
+        return self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
+
+    def _info(self, nas_path):
+        d = self._call("SYNO.FileStation.List", "getinfo",
+                       {"path": json.dumps([nas_path]), "additional": json.dumps(["size", "time"])})
+        f = d["files"][0]
+        return int(f["additional"]["size"]), int(f["additional"]["time"]["mtime"])
+
+    # ------------------------------------------------------------------ Remote interface
+    def list_all(self) -> dict:
+        if not self.sid:
+            self.connect()
+        try:
+            self._list_dir(self.folder)
+        except NasError as e:
+            if e.code != 408:
+                raise
+            self._mkdirs(self.folder)
+        found = []            # (rel, size, mtime)
+        stack = [""]
+        while stack:
+            rel_dir = stack.pop()
+            for f in self._list_dir(self._abs(rel_dir)):
+                name = f["name"]
+                if name.startswith(".") or name.startswith("#") or name == "@eaDir":
+                    continue        # hidden files, #recycle, Synology thumbnails
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                if f.get("isdir"):
+                    stack.append(rel)
+                else:
+                    a = f.get("additional", {})
+                    found.append((rel, int(a.get("size", 0)), int(a.get("time", {}).get("mtime", 0))))
+        md5s = {}
+        for x in found:
+            m = self.state.remote_md5(*x) if self.state else None
+            if m:
+                md5s[x] = m
+        todo = [x for x in found if x not in md5s]
+        if todo:
+            with ThreadPoolExecutor(4) as ex:   # the NAS computes several MD5s at once
+                for x, m in zip(todo, ex.map(lambda x: self.md5_of(self._abs(x[0])), todo)):
+                    md5s[x] = m
+                    if self.state:
+                        self.state.cache_remote_md5(*x, m)
+            if self.state:
+                self.state.commit()
+        self.entries = {}
+        for x in found:
+            rel, size, mtime = x
+            self.entries[rel] = Entry("md5:" + md5s[x], size, float(mtime), self._abs(rel), md5=md5s[x])
+        return dict(self.entries)
+
+    def entry(self, rel):
+        return self.entries[rel]
+
+    def upload(self, local_path, rel, mtime) -> Entry:
+        nas_path = self._abs(rel)
+        nas_dir, name = nas_path.rsplit("/", 1)
+        fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true"}
+        if mtime:
+            fields["mtime"] = str(int(mtime * 1000))
+        form = self._form("SYNO.FileStation.Upload", "upload", {})
+        boundary = "----PhotoSync" + uuid.uuid4().hex
+        head = b""
+        for k, v in {**form, **fields}.items():
+            if k == "_sid":
+                continue
+            head += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode()
+        fname = name.replace('"', "%22")
+        head += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\n"
+                 "Content-Type: application/octet-stream\r\n\r\n").encode()
+        tail = f"\r\n--{boundary}--\r\n".encode()
+        size = os.path.getsize(local_path)
+        url = self._url("SYNO.FileStation.Upload") + "?" + urllib.parse.urlencode({"_sid": self.sid})
+        with open(local_path, "rb") as f:
+            body = _Concat([head, f, tail], len(head) + size + len(tail))
+            req = urllib.request.Request(url, body, method="POST", headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Content-Length": str(body.length)})
+            try:
+                with urllib.request.urlopen(req, timeout=900) as r:
+                    res = json.load(r)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                raise NasError(f"Upload to NAS failed: {e}")
+        if not res.get("success"):
+            code = res.get("error", {}).get("code")
+            if code in SESSION_LOST:
+                self._login()
+                return self.upload(local_path, rel, mtime)
+            raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
+        md5 = self.md5_of(nas_path)                  # verify what the NAS actually stored
+        nsize, nmtime = self._info(nas_path)
+        if self.state:
+            self.state.cache_remote_md5(rel, nsize, nmtime, md5)
+        e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
+        self.entries[rel] = e
+        return e
+
+    def download(self, entry: Entry, tmp_path):
+        r = self._raw("SYNO.FileStation.Download", "download",
+                      {"path": json.dumps([entry.id]), "mode": "download"}, raw=True, timeout=900)
+        with r:
+            if "json" in (r.headers.get("Content-Type") or ""):
+                res = json.load(r)
+                raise NasError(f"Download from NAS failed ({res.get('error', {}).get('code')})")
+            with open(tmp_path, "wb") as out:
+                while True:
+                    chunk = r.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+
+    def trash(self, rel):
+        e = self.entries.pop(rel)
+        self._task("SYNO.FileStation.Delete", {"path": json.dumps([e.id]), "recursive": "false"})
+        if self.state:
+            self.state.forget_remote(rel)
+
+    def move(self, src, dst):
+        e = self.entries[src]
+        src_dir, src_name = e.id.rsplit("/", 1)
+        dst_path = self._abs(dst)
+        dst_dir, dst_name = dst_path.rsplit("/", 1)
+        cur = e.id
+        if dst_dir != src_dir:
+            self._mkdirs(dst_dir)
+            self._task("SYNO.FileStation.CopyMove", {"path": json.dumps([cur]), "dest_folder_path": dst_dir,
+                                                      "overwrite": "false", "remove_src": "true"})
+            cur = f"{dst_dir}/{src_name}"
+        if dst_name != src_name:
+            self._call("SYNO.FileStation.Rename", "rename", {"path": json.dumps([cur]), "name": json.dumps([dst_name])})
+        size, mtime = self._info(dst_path)
+        if self.state:
+            self.state.forget_remote(src)
+            self.state.cache_remote_md5(dst, size, mtime, e.md5)
+        self.entries[dst] = Entry(e.hash, size, float(mtime), dst_path, md5=e.md5)
+        del self.entries[src]
+
+
+class _Concat:
+    """File-like object that streams bytes + a file + bytes, for uploads."""
+
+    def __init__(self, parts, length):
+        self.parts, self.length, self.i = parts, length, 0
+
+    def read(self, n=-1):
+        out = b""
+        while self.i < len(self.parts) and (n < 0 or len(out) < n):
+            p = self.parts[self.i]
+            if isinstance(p, bytes):
+                take = p if n < 0 else p[: n - len(out)]
+                out += take
+                self.parts[self.i] = p[len(take):]
+                if not self.parts[self.i]:
+                    self.i += 1
+            else:
+                chunk = p.read(-1 if n < 0 else n - len(out))
+                if not chunk:
+                    self.i += 1
+                out += chunk
+        return out

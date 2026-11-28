@@ -15,16 +15,26 @@
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.DayNight"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true">
+        <!-- cleartext only matters for an optional http:// home address of the NAS;
+             QuickConnect and Google always use HTTPS -->
 
         <activity
-            android:name=".MainActivity"
+            android:name=".gallery.GalleryActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".gallery.AlbumActivity" />
+        <activity android:name=".gallery.TrashActivity" />
+        <activity
+            android:name=".gallery.ViewerActivity"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout" />
+        <activity android:name=".SyncSettingsActivity" android:label="Sync" />
 
         <!-- lets WorkManager show the "Syncing photos" notification during long syncs -->
         <service

@@ -1,0 +1,237 @@
+package dev.photosync.app.gallery;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+/**
+ * Grid of photos/videos with optional day headers, square previews, video length badges,
+ * long-press multi-select and pinch to change the number of columns.
+ */
+public class GalleryGrid {
+    public interface Listener {
+        void open(List<MediaRepo.Media> list, int index);
+        void selectionChanged(int count);
+    }
+
+    private static final int[] SPANS = {2, 3, 4, 5, 7};
+    private final Context c;
+    public final RecyclerView view;
+    private final GridLayoutManager lm;
+    private final Adapter adapter = new Adapter();
+    private final Listener listener;
+    private final boolean headers;
+    private final List<Object> rows = new ArrayList<>();        // String header or Media
+    private final List<MediaRepo.Media> items = new ArrayList<>();
+    private final Set<Long> selected = new LinkedHashSet<>();
+    private boolean selecting;
+    private int spanIdx = 2;
+
+    public GalleryGrid(Context c, boolean dayHeaders, Listener l) {
+        this.c = c; this.headers = dayHeaders; this.listener = l;
+        view = new RecyclerView(c);
+        lm = new GridLayoutManager(c, SPANS[spanIdx]);
+        lm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+            @Override public int getSpanSize(int pos) { return rows.get(pos) instanceof String ? lm.getSpanCount() : 1; }
+        });
+        view.setLayoutManager(lm);
+        view.setAdapter(adapter);
+        view.setClipToPadding(false);
+        view.setPadding(0, 0, 0, Ui.dp(c, 80));
+        ScaleGestureDetector pinch = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            float acc = 1;
+            @Override public boolean onScaleBegin(@NonNull ScaleGestureDetector d) { acc = 1; return true; }
+            @Override public boolean onScale(@NonNull ScaleGestureDetector d) {
+                acc *= d.getScaleFactor();
+                if (acc > 1.35f && spanIdx > 0) { spanIdx--; acc = 1; applySpan(); }
+                else if (acc < 0.75f && spanIdx < SPANS.length - 1) { spanIdx++; acc = 1; applySpan(); }
+                return true;
+            }
+        });
+        view.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
+                pinch.onTouchEvent(e);
+                return e.getPointerCount() > 1;
+            }
+            @Override public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) { pinch.onTouchEvent(e); }
+        });
+    }
+
+    private void applySpan() {
+        lm.setSpanCount(SPANS[spanIdx]);
+        adapter.notifyDataSetChanged();
+    }
+
+    public void setItems(List<MediaRepo.Media> list) {
+        items.clear();
+        items.addAll(list);
+        rows.clear();
+        String last = null;
+        for (MediaRepo.Media m : list) {
+            if (headers) {
+                String h = dayLabel(m.date);
+                if (!h.equals(last)) { rows.add(h); last = h; }
+            }
+            rows.add(m);
+        }
+        Set<Long> ids = new HashSet<>();
+        for (MediaRepo.Media m : list) ids.add(m.id);
+        selected.retainAll(ids);
+        adapter.notifyDataSetChanged();
+        if (selecting) listener.selectionChanged(selected.size());
+    }
+
+    public List<MediaRepo.Media> items() { return items; }
+
+    private String dayLabel(long ms) {
+        Calendar now = Calendar.getInstance(), d = Calendar.getInstance();
+        d.setTimeInMillis(ms);
+        if (sameDay(now, d)) return "Today";
+        now.add(Calendar.DAY_OF_YEAR, -1);
+        if (sameDay(now, d)) return "Yesterday";
+        boolean thisYear = d.get(Calendar.YEAR) == Calendar.getInstance().get(Calendar.YEAR);
+        return new SimpleDateFormat(thisYear ? "EEE, d MMM" : "EEE, d MMM yyyy", Locale.getDefault()).format(new Date(ms));
+    }
+
+    private static boolean sameDay(Calendar a, Calendar b) {
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+
+    // ------------------------------------------------------------------ selection
+    public boolean selecting() { return selecting; }
+
+    public List<MediaRepo.Media> selection() {
+        List<MediaRepo.Media> out = new ArrayList<>();
+        for (MediaRepo.Media m : items) if (selected.contains(m.id)) out.add(m);
+        return out;
+    }
+
+    public void startSelection() {
+        selecting = true;
+        selected.clear();
+        adapter.notifyDataSetChanged();
+        listener.selectionChanged(0);
+    }
+
+    public void endSelection() {
+        selecting = false;
+        selected.clear();
+        adapter.notifyDataSetChanged();
+        listener.selectionChanged(-1);
+    }
+
+    public void selectAll() {
+        boolean all = selected.size() == items.size();
+        selected.clear();
+        if (!all) for (MediaRepo.Media m : items) selected.add(m.id);
+        adapter.notifyDataSetChanged();
+        listener.selectionChanged(selected.size());
+    }
+
+    private void toggle(MediaRepo.Media m) {
+        if (!selected.remove(m.id)) selected.add(m.id);
+        adapter.notifyDataSetChanged();
+        listener.selectionChanged(selected.size());
+    }
+
+    // ------------------------------------------------------------------ adapter
+    private class Adapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        @Override public int getItemViewType(int pos) { return rows.get(pos) instanceof String ? 0 : 1; }
+
+        @Override public int getItemCount() { return rows.size(); }
+
+        @NonNull @Override public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
+            if (type == 0) {
+                TextView t = Ui.label(c, "", 15, Ui.text(c), true);
+                t.setPadding(Ui.dp(c, 16), Ui.dp(c, 18), Ui.dp(c, 16), Ui.dp(c, 8));
+                t.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+                return new RecyclerView.ViewHolder(t) {};
+            }
+            SquareFrame f = new SquareFrame(c);
+            f.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+            return new Cell(f);
+        }
+
+        @Override public void onBindViewHolder(@NonNull RecyclerView.ViewHolder h, int pos) {
+            Object row = rows.get(pos);
+            if (row instanceof String) { ((TextView) h.itemView).setText((String) row); return; }
+            ((Cell) h).bind((MediaRepo.Media) row);
+        }
+    }
+
+    private class Cell extends RecyclerView.ViewHolder {
+        final ImageView img;
+        final TextView badge, check;
+        MediaRepo.Media m;
+
+        Cell(SquareFrame f) {
+            super(f);
+            int gap = Ui.dp(c, 1);
+            f.setPadding(gap, gap, gap, gap);
+            img = new ImageView(c);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setBackgroundColor(Ui.placeholder(c));
+            f.addView(img, new FrameLayout.LayoutParams(-1, -1));
+            badge = Ui.label(c, "", 11, Ui.WHITE, true);
+            badge.setShadowLayer(4, 0, 1, Color.BLACK);
+            FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
+            bp.setMargins(0, 0, Ui.dp(c, 6), Ui.dp(c, 4));
+            f.addView(badge, bp);
+            check = Ui.label(c, "", 13, Ui.WHITE, true);
+            check.setGravity(Gravity.CENTER);
+            int s = Ui.dp(c, 22);
+            FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(s, s, Gravity.START | Gravity.TOP);
+            cp.setMargins(Ui.dp(c, 6), Ui.dp(c, 6), 0, 0);
+            f.addView(check, cp);
+            f.setOnClickListener(v -> {
+                if (selecting) toggle(m);
+                else listener.open(items, items.indexOf(m));
+            });
+            f.setOnLongClickListener(v -> {
+                if (!selecting) { selecting = true; selected.clear(); }
+                toggle(m);
+                return true;
+            });
+        }
+
+        void bind(MediaRepo.Media m) {
+            this.m = m;
+            int px = Math.max(160, c.getResources().getDisplayMetrics().widthPixels / lm.getSpanCount());
+            Thumbs.load(c, img, m, Math.min(px, 480));
+            badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
+            boolean on = selected.contains(m.id);
+            check.setVisibility(selecting ? View.VISIBLE : View.GONE);
+            check.setText(on ? "✓" : "");
+            check.setBackground(on ? Ui.pill(Ui.ACCENT, 999) : ring());
+            img.setAlpha(selecting && on ? 0.75f : 1f);
+            img.setScaleX(selecting && on ? 0.9f : 1f);
+            img.setScaleY(selecting && on ? 0.9f : 1f);
+        }
+
+        private android.graphics.drawable.GradientDrawable ring() {
+            android.graphics.drawable.GradientDrawable d = Ui.pill(0x55000000, 999);
+            d.setStroke(Ui.dp(c, 2), Color.WHITE);
+            return d;
+        }
+    }
+
+    /** A cell that is always as tall as it is wide. */
+    static class SquareFrame extends FrameLayout {
+        SquareFrame(Context c) { super(c); }
+        @Override protected void onMeasure(int w, int h) { super.onMeasure(w, w); }
+    }
+}

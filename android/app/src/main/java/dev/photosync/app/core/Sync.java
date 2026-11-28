@@ -87,6 +87,16 @@ public final class Sync {
 
     public interface Log { void line(String s); }
 
+    public interface Filter { boolean covers(String path); }
+
+    /** Keeps only paths inside the synced folders, so a folder that was removed from the
+     *  list is left alone everywhere instead of looking "deleted". */
+    public static <V> Map<String, V> within(Map<String, V> m, Filter f) {
+        Map<String, V> out = new HashMap<>();
+        for (Map.Entry<String, V> e : m.entrySet()) if (f.covers(e.getKey())) out.put(e.getKey(), e.getValue());
+        return out;
+    }
+
     public static List<Action> plan(Map<String, Entry> local, Map<String, Entry> remote,
                                     Map<String, String> state, Map<String, String> stateMd5) {
         reconcile(local, remote, state, stateMd5);

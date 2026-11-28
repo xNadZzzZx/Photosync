@@ -126,8 +126,9 @@ class DriveHttpTest(unittest.TestCase):
             with open(os.path.join(phone, "nosha.jpg"), "wb") as f: f.write(b"md5 only")
 
             def sync(root, name):
-                st = State(os.path.join(base, name + ".db"))
-                lf = LocalFS(root, st); dr = D.Drive(FakeAuth(), "PhotoSync/Camera")
+                db = State(os.path.join(base, name + ".db"))
+                st = db.target("google")
+                lf = LocalFS(root, db); dr = D.Drive(FakeAuth(), "PhotoSync/Camera")
                 return execute(plan(lf.scan(), dr.list_all(), st.all(), st.md5s()), lf, dr, st, name, "x", lambda m: None)
 
             self.assertEqual(sync(pc, "pc").get("upload"), 1)

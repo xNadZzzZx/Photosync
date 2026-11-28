@@ -1,0 +1,73 @@
+package dev.photosync.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Environment;
+
+import java.io.File;
+import java.util.*;
+
+/** All settings in one place. */
+public final class Prefs {
+    private Prefs() {}
+
+    public static SharedPreferences get(Context c) { return c.getSharedPreferences("photosync", Context.MODE_PRIVATE); }
+
+    public static File storage() { return Environment.getExternalStorageDirectory(); }
+
+    /** Where deleted photos wait (hidden from other gallery apps by .nomedia). */
+    public static File trash() {
+        File t = new File(storage(), "PhotoSync-Trash");
+        if (t.mkdirs()) {
+            try { new File(t, ".nomedia").createNewFile(); } catch (Exception ignored) {}
+        }
+        return t;
+    }
+
+    /** Synced folders: name (first part of the sync path) -> folder. Default: DCIM and Pictures. */
+    public static LinkedHashMap<String, File> folders(Context c) {
+        LinkedHashMap<String, File> m = new LinkedHashMap<>();
+        String s = get(c).getString("folders", null);
+        if (s == null) {
+            m.put("DCIM", new File(storage(), Environment.DIRECTORY_DCIM));
+            m.put("Pictures", new File(storage(), Environment.DIRECTORY_PICTURES));
+            return m;
+        }
+        for (String line : s.split("\n")) {
+            int i = line.indexOf('\t');
+            if (i > 0) m.put(line.substring(0, i), new File(line.substring(i + 1)));
+        }
+        return m;
+    }
+
+    public static void setFolders(Context c, Map<String, File> m) {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, File> e : m.entrySet()) b.append(e.getKey()).append('\t').append(e.getValue().getPath()).append('\n');
+        get(c).edit().putString("folders", b.toString().trim()).apply();
+    }
+
+    /** A free name for a new folder, e.g. "Download" or "Download-2". */
+    public static String nameFor(Map<String, File> m, File dir) {
+        String base = dir.getName().replaceAll("[/\\\\]", "_"), n = base;
+        for (int i = 2; m.containsKey(n); i++) n = base + "-" + i;
+        return n;
+    }
+
+    // --- Google Drive
+    public static boolean googleOn(Context c) { return get(c).getBoolean("google_enabled", true); }
+    public static String driveFolder(Context c) { return get(c).getString("drive", "PhotoSync"); }
+
+    // --- NAS
+    public static boolean nasOn(Context c) { return get(c).getBoolean("nas_enabled", false); }
+    public static String nasQc(Context c) { return get(c).getString("nas_qc", ""); }
+    public static String nasLan(Context c) { return get(c).getString("nas_lan", ""); }
+    public static String nasUser(Context c) { return get(c).getString("nas_user", ""); }
+    public static String nasPassword(Context c) { return Secrets.decrypt(get(c).getString("nas_pw", "")); }
+    public static String nasFolder(Context c) { return get(c).getString("nas_folder", "/photo/PhotoSync"); }
+    public static String nasDevice(Context c) { return get(c).getString("nas_did", ""); }
+
+    public static NasClient nas(Context c, NasClient.Md5Cache cache, String otp) throws NasClient.NasException {
+        NasClient.DEVICE_NAME = android.os.Build.MODEL.replace(' ', '-');
+        return new NasClient(nasQc(c), nasLan(c), nasUser(c), nasPassword(c), nasFolder(c), cache, nasDevice(c), otp);
+    }
+}
