@@ -181,6 +181,24 @@ The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval,
 - **⋮ → Slideshow** plays the current list; tap to stop.
 - **⟳** syncs now. If **⋮** turns red, something needs attention; see Sync and settings.
 
+### People and things (optional, on the device only)
+
+Open **☰ → People → Turn on** (or the switch in Sync and settings). PhotoSync then looks through your photos in
+the background, a batch at a time:
+- **People:** faces are grouped by similarity. Tap a group and **Add name**. Long-press to rename, join two groups
+  that are the same person ("Same person as…"), or hide a group.
+- **Things:** each photo gets labels such as Dog, Cat, Beach, Car, Food, Flower (in English).
+- **🔍 Search** then finds people's names and things, and shows suggestions to tap.
+- **Details** in the viewer list the people and things found.
+
+Everything runs on the phone or tablet. Nothing is uploaded, and none of it is synced to Drive, the NAS or the PC.
+**Sync and settings → Delete all face and search data** removes it all.
+
+### Mobile data
+
+In **Sync and settings → Background sync**: Wi-Fi only by default. **Also sync over mobile data** and
+**Also while roaming abroad** are separate switches. **Sync now** always uses any connection.
+
 Deleting in PhotoSync moves the photo to its Recycle bin, and the next sync removes it from
 Drive, the NAS and the PC (into their recycle bins). Restoring brings it back everywhere.
 Moving a photo to another album moves it everywhere without uploading it again.
@@ -224,5 +242,8 @@ android/              Android project (Java): gallery/ (the gallery screens), Dr
                       match windows/photosync/engine.py one-to-one.
 .github/workflows/    build.yml (tests + .exe + .apk + Releases), create-signing-key.yml
 ```
+
+Open-source parts: FaceNet face model (weights from David Sandberg's facenet, MIT licence, via the deepface library,
+MIT licence; built by `tools/make_facenet_tflite.py`), Google ML Kit image labeling and face detection, TensorFlow Lite.
 
 To make a new release, push a tag: `git tag v1.0.1 && git push origin v1.0.1`.
