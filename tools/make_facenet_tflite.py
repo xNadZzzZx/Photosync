@@ -9,7 +9,11 @@ Output: 1x128 float.
 import sys
 
 import tensorflow as tf
-from deepface.models.facial_recognition.Facenet import load_facenet128d_model
+
+try:
+    from deepface.models.facial_recognition.Facenet import load_facenet128d_model
+except ImportError:  # other deepface versions
+    from deepface.basemodels.Facenet import loadModel as load_facenet128d_model
 
 out = sys.argv[1] if len(sys.argv) > 1 else "facenet.tflite"
 model = load_facenet128d_model()

@@ -32,10 +32,11 @@ import dev.photosync.app.SyncWorker;
  * Favourites, Recent, Albums, Hidden albums, Recycle bin and Sync. On tablets the menu
  * sits next to the photos; on phones it slides over them.
  */
-public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
-    enum Section { PICTURES, VIDEOS, FAVOURITES, RECENT, ALBUMS, HIDDEN, SEARCH }
+public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, PeopleGrid.Listener {
+    enum Section { PICTURES, VIDEOS, FAVOURITES, RECENT, ALBUMS, PEOPLE, HIDDEN, SEARCH }
 
-    private static final String[] NAMES = {"Pictures", "Videos", "Favourites", "Recent", "Albums", "Hidden albums", "Search"};
+    private static final String[] NAMES = {"Pictures", "Videos", "Favourites", "Recent", "Albums", "People", "Hidden albums", "Search"};
+    private PeopleGrid peopleGrid;
     private Section section = Section.PICTURES, beforeSearch = Section.PICTURES;
     private GalleryGrid photos;
     private AlbumGrid albumGrid;
@@ -50,6 +51,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
         super.onCreate(b);
         photos = new GalleryGrid(this, true, this);
         albumGrid = new AlbumGrid(this, this);
+        peopleGrid = new PeopleGrid(this, this);
         if (b != null) section = Section.values()[b.getInt("section", 0)];
         if (section == Section.SEARCH) section = Section.PICTURES;
 
@@ -119,12 +121,14 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
         List<MediaRepo.Media> vis = Library.visible(this, all);
         int videos = 0;
         for (MediaRepo.Media m : vis) if (m.video) videos++;
+        int people = dev.photosync.app.analysis.AnalyzeWorker.on(this) ? People.visible(this, false).size() : 0;
         int[] counts = {vis.size(), videos, Library.favourites(this, vis).size(), recent(vis).size(),
-                visibleAlbums().size(), hiddenAlbums().size()};
-        for (int i = 0; i < 6; i++) {
+                visibleAlbums().size(), people, hiddenAlbums().size()};
+        for (int i = 0; i < 7; i++) {
             Section s = Section.values()[i];
             if (s == Section.HIDDEN && counts[i] == 0 && section != Section.HIDDEN) continue;
-            panelItems.addView(item(NAMES[i], String.valueOf(counts[i]), section == s, v -> go(s)));
+            String count = s == Section.PEOPLE && !dev.photosync.app.analysis.AnalyzeWorker.on(this) ? "" : String.valueOf(counts[i]);
+            panelItems.addView(item(NAMES[i], count, section == s, v -> go(s)));
         }
         View line = new View(this);
         line.setBackgroundColor(Ui.dark(this) ? 0x22FFFFFF : 0x22000000);
@@ -208,8 +212,9 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
             case SEARCH: {
                 String q = query.toLowerCase(Locale.ROOT).trim();
                 if (q.isEmpty()) return out;
+                Set<String> found = dev.photosync.app.analysis.AnalysisDb.get(this).search(q);   // "dog", "beach", "Anna"
                 for (MediaRepo.Media m : all)
-                    if (m.name.toLowerCase(Locale.ROOT).contains(q)
+                    if (found.contains(m.file.getPath()) || m.name.toLowerCase(Locale.ROOT).contains(q)
                             || m.file.getParentFile().getName().toLowerCase(Locale.ROOT).contains(q)) out.add(m);
                 return out;
             }
@@ -218,6 +223,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
     }
 
     private boolean albumsSection() { return section == Section.ALBUMS || section == Section.HIDDEN; }
+
+    private boolean mediaSection() { return !albumsSection() && section != Section.PEOPLE; }
 
     private void render() {
         if (content == null || photos == null) return;
@@ -233,7 +240,9 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
             box.addView(go);
             content.addView(box, new FrameLayout.LayoutParams(-1, -1));
         } else if (loaded) {
-            if (albumsSection()) {
+            if (section == Section.PEOPLE) {
+                renderPeople();
+            } else if (albumsSection()) {
                 List<MediaRepo.Album> list = section == Section.HIDDEN ? hiddenAlbums() : visibleAlbums();
                 albumGrid.setAlbums(list);
                 content.addView(list.isEmpty() ? empty(section == Section.HIDDEN ? "No hidden albums."
@@ -242,13 +251,90 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
                 List<MediaRepo.Media> list = mediaFor(section);
                 photos.setItems(list);
                 String none = section == Section.FAVOURITES ? "No favourites yet. Tap ♡ when viewing a picture."
-                        : section == Section.SEARCH ? (query.trim().isEmpty() ? "Type a file or album name." : "Nothing found.")
+                        : section == Section.SEARCH ? (query.trim().isEmpty() ? searchHint() : "Nothing found.")
                         : section == Section.VIDEOS ? "No videos." : "No pictures or videos yet.";
-                content.addView(list.isEmpty() ? empty(none) : photos.container, new FrameLayout.LayoutParams(-1, -1));
+                android.view.View body = list.isEmpty() ? empty(none) : photos.container;
+                if (section == Section.SEARCH) {
+                    LinearLayout col = new LinearLayout(this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    col.addView(suggestions());
+                    col.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+                    body = col;
+                }
+                content.addView(body, new FrameLayout.LayoutParams(-1, -1));
             }
         }
         normalBar();
         if (panel != null && panel.getVisibility() == View.VISIBLE) fillPanel();
+    }
+
+    // ------------------------------------------------------------------ people and things
+    private void renderPeople() {
+        if (!dev.photosync.app.analysis.AnalyzeWorker.on(this)) {
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.addView(empty("Find the people in your photos, and things like dogs, cars or beaches, so you can name "
+                    + "people and search for them.\n\nEverything happens on this device. Nothing is uploaded, and face data "
+                    + "is not synced to your PC, Google Drive or the NAS."));
+            TextView on = Ui.action(this, "Turn on", v -> {
+                dev.photosync.app.analysis.AnalyzeWorker.setOn(this, true);
+                Toast.makeText(this, "Looking through your photos in the background…", Toast.LENGTH_LONG).show();
+                render();
+            });
+            on.setTextColor(Ui.ACCENT);
+            box.addView(on);
+            content.addView(box, new FrameLayout.LayoutParams(-1, -1));
+            return;
+        }
+        List<dev.photosync.app.analysis.AnalysisDb.Person> list = People.visible(this, false);
+        peopleGrid.setPeople(list);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView prog = Ui.label(this, dev.photosync.app.analysis.AnalyzeWorker.progress(this), 12, Ui.sub(this), false);
+        prog.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), Ui.dp(this, 6));
+        col.addView(prog);
+        col.addView(list.isEmpty() ? empty("No people found yet. This fills in while PhotoSync looks through your photos.")
+                : peopleGrid.container, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.addView(col, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    @Override public void openPerson(dev.photosync.app.analysis.AnalysisDb.Person p) {
+        startActivity(new Intent(this, PersonActivity.class).putExtra("person", p.id));
+    }
+
+    @Override public void personMenu(dev.photosync.app.analysis.AnalysisDb.Person p) { People.menu(this, p, this::render); }
+
+    private String searchHint() {
+        return dev.photosync.app.analysis.AnalyzeWorker.on(this)
+                ? "Search for things (dog, cat, beach, car, food…), people's names, files or albums."
+                : "Search file or album names.\n\nTo search for things like dogs or for people, turn on People in the menu.";
+    }
+
+    /** Tappable suggestions: named people and the most common things found. */
+    private android.view.View suggestions() {
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 8));
+        List<String> words = new ArrayList<>();
+        if (dev.photosync.app.analysis.AnalyzeWorker.on(this)) {
+            for (dev.photosync.app.analysis.AnalysisDb.Person p : People.visible(this, false))
+                if (p.name != null && !p.name.isEmpty()) words.add(p.name);
+            words.addAll(dev.photosync.app.analysis.AnalysisDb.get(this).topLabels(20));
+        }
+        for (String w : words) {
+            TextView chip = Ui.label(this, w, 14, Ui.text(this), false);
+            chip.setBackground(Ui.pill(Ui.placeholder(this), Ui.dp(this, 16)));
+            chip.setPadding(Ui.dp(this, 14), Ui.dp(this, 7), Ui.dp(this, 14), Ui.dp(this, 7));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.setMargins(0, 0, Ui.dp(this, 8), 0);
+            chip.setOnClickListener(v -> { if (search != null) { search.setText(w); search.setSelection(w.length()); } });
+            row.addView(chip, lp);
+        }
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(row);
+        if (words.isEmpty()) hs.setVisibility(android.view.View.GONE);
+        return hs;
     }
 
     @Override protected GalleryGrid grid() { return photos; }
@@ -278,13 +364,16 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
         TextView more = Ui.action(this, "⋮", null);
         more.setOnClickListener(v -> {
             PopupMenu pm = new PopupMenu(this, more);
-            if (!albumsSection()) {
+            if (mediaSection()) {
                 pm.getMenu().add(0, 1, 0, "Select");
                 pm.getMenu().add(0, 5, 1, "Slideshow");
-            } else {
+            } else if (albumsSection()) {
                 pm.getMenu().add(0, 6, 1, "Sort albums…");
+            } else if (dev.photosync.app.analysis.AnalyzeWorker.on(this)) {
+                pm.getMenu().add(0, 7, 1, "Look for new photos now");
+                pm.getMenu().add(0, 8, 1, "Hidden people");
             }
-            pm.getMenu().add(0, 4, 2, "View size…");
+            if (section != Section.PEOPLE) pm.getMenu().add(0, 4, 2, "View size…");
             pm.getMenu().add(0, 2, 3, "Recycle bin");
             pm.getMenu().add(0, 3, 4, "Sync and settings");
             pm.setOnMenuItemClickListener(it -> {
@@ -295,6 +384,9 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
                     case 4: chooseSize(); break;
                     case 5: slideshow(); break;
                     case 6: chooseSort(); break;
+                    case 7: dev.photosync.app.analysis.AnalyzeWorker.scanNow(this);
+                        Toast.makeText(this, "Looking for new photos…", Toast.LENGTH_SHORT).show(); break;
+                    case 8: hiddenPeople(); break;
                 }
                 return true;
             });
@@ -314,6 +406,17 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener {
                     if (alb) albumGrid.setSize(which); else photos.setSize(which);
                     d.dismiss();
                 }).show();
+    }
+
+    private void hiddenPeople() {
+        List<dev.photosync.app.analysis.AnalysisDb.Person> hid = People.visible(this, true);
+        if (hid.isEmpty()) { Toast.makeText(this, "No hidden people", Toast.LENGTH_SHORT).show(); return; }
+        String[] names = new String[hid.size()];
+        for (int i = 0; i < names.length; i++) names[i] = hid.get(i).label() + "  (" + hid.get(i).n + ")";
+        new AlertDialog.Builder(this).setTitle("Tap to show again").setItems(names, (d, w) -> {
+            dev.photosync.app.analysis.AnalysisDb.get(this).setHidden(hid.get(w).id, false);
+            render();
+        }).show();
     }
 
     private void chooseSort() {

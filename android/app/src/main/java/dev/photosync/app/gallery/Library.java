@@ -29,12 +29,16 @@ public final class Library {
 
     /** Keeps favourites and hidden albums pointing at the right place after a move or rename. */
     public static void moved(Context c, File from, File to) {
+        dev.photosync.app.analysis.AnalysisDb.get(c).moved(from.getPath(), to.getPath());
         Set<String> s = set(c, "favs");
         if (s.remove(from.getPath())) { s.add(to.getPath()); put(c, "favs", s); }
     }
 
     public static void movedDir(Context c, File from, File to) {
         String a = from.getPath() + "/";
+        File[] kids = to.listFiles();
+        if (kids != null) for (File k : kids)
+            dev.photosync.app.analysis.AnalysisDb.get(c).moved(a + k.getName(), k.getPath());
         Set<String> favs = set(c, "favs"), out = new HashSet<>();
         for (String f : favs) out.add(f.startsWith(a) ? to.getPath() + "/" + f.substring(a.length()) : f);
         put(c, "favs", out);

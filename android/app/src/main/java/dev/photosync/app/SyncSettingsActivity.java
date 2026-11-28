@@ -96,6 +96,23 @@ public class SyncSettingsActivity extends Activity {
         });
         button(col, "Turn off background sync", v -> { SyncWorker.stop(this); toast("Background sync is off"); });
 
+        section(col, "People and things");
+        text(col, 13).setText("Finds faces (so you can name people) and things like dogs, cars or beaches, for search. "
+                + "Runs only on this device; nothing is uploaded or synced.");
+        CheckBox ai = check(col, "Find people and things in my photos", dev.photosync.app.analysis.AnalyzeWorker.on(this));
+        ai.setOnCheckedChangeListener((b, on) -> dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on));
+        button(col, "Delete all face and search data", v -> new android.app.AlertDialog.Builder(this)
+                .setMessage("Delete everything PhotoSync found (faces, names, things)? Your photos are not touched.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    dev.photosync.app.analysis.AnalyzeWorker.setOn(this, false);
+                    ai.setChecked(false);
+                    dev.photosync.app.analysis.AnalysisDb.get(this).clearAll();
+                    java.io.File[] f = new java.io.File(getFilesDir(), "faces").listFiles();
+                    if (f != null) for (java.io.File x : f) x.delete();
+                    toast("Deleted");
+                }).show());
+
         section(col, "Log");
         log = text(col, 12);
         log.setTypeface(Typeface.MONOSPACE);

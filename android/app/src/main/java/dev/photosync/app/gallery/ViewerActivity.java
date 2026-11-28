@@ -216,6 +216,10 @@ public class ViewerActivity extends Activity {
         if (m.width > 0) s.append(m.width).append(" × ").append(m.height).append("   ");
         s.append(Formatter.formatShortFileSize(this, m.size)).append("\n");
         if (m.video) s.append("Length ").append(Ui.duration(m.duration)).append("\n");
+        dev.photosync.app.analysis.AnalysisDb adb = dev.photosync.app.analysis.AnalysisDb.get(this);
+        List<String> names = adb.namesIn(m.file.getPath()), things = adb.labelsIn(m.file.getPath());
+        if (!names.isEmpty()) s.append("\nPeople: ").append(String.join(", ", names));
+        if (!things.isEmpty()) s.append("\nFound: ").append(String.join(", ", things));
         s.append("\nAlbum: ").append(m.file.getParentFile().getName());
         s.append("\nSynced as: ").append(String.valueOf(Actions.syncPath(this, m.file)));
         new AlertDialog.Builder(this).setTitle("Details").setMessage(s.toString()).setPositiveButton("OK", null).show();
