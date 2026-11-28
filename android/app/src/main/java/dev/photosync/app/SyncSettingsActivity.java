@@ -40,7 +40,9 @@ public class SyncSettingsActivity extends Activity {
         col.setPadding(pad, pad, pad, pad * 2);
 
         TextView title = new TextView(this);
-        title.setText("Sync");
+        title.setText("‹  Sync and settings");
+        title.setOnClickListener(v -> finish());
+        title.setPadding(0, dp(8), 0, dp(8));
         title.setTextSize(28);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);

@@ -88,12 +88,16 @@ jobs:
         with:
           path: android/app/src/main/assets/facenet.tflite
           key: facenet128-tflite-v1-${{ hashFiles('tools/make_facenet_tflite.py') }}
+      - uses: actions/setup-python@v6
+        if: steps.facecache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
       - name: Build face model
         if: steps.facecache.outputs.cache-hit != 'true'
         run: |
-          python3 -m pip install --quiet "tensorflow-cpu==2.16.*" "tf-keras==2.16.*" deepface
+          python -m pip install --quiet "tensorflow-cpu==2.16.*" "tf-keras==2.16.*" deepface
           mkdir -p android/app/src/main/assets
-          TF_USE_LEGACY_KERAS=1 python3 tools/make_facenet_tflite.py android/app/src/main/assets/facenet.tflite
+          TF_USE_LEGACY_KERAS=1 python tools/make_facenet_tflite.py android/app/src/main/assets/facenet.tflite
       - name: Test sync engine (Java)
         run: |
           mkdir -p /tmp/t
