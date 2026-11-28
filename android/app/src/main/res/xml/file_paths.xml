@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- lets the gallery share photos that Android has not indexed (phone storage and memory card) -->
+<paths>
+    <external-path name="phone" path="." />
+    <root-path name="storage" path="/storage" />
+</paths>

@@ -3,6 +3,7 @@ package dev.photosync.app.gallery;
 import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.provider.MediaStore;
 
@@ -11,75 +12,132 @@ import java.util.*;
 
 import dev.photosync.app.Prefs;
 
-/** Reads photos and videos from Android's media index, limited to the synced folders. */
+/**
+ * Photos and videos in the synced folders. The folders are read straight from storage,
+ * so every folder shows up as an album, also ones Android's media index has not caught
+ * up with yet (or never will, e.g. with a .nomedia file). Index data (date taken, size,
+ * fast thumbnails) is used wherever Android has it.
+ */
 public final class MediaRepo {
     private MediaRepo() {}
 
+    static final Set<String> IMAGE = new HashSet<>(Arrays.asList(
+            "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "dng", "avif"));
+    static final Set<String> VIDEO = new HashSet<>(Arrays.asList(
+            "mp4", "mov", "3gp", "mkv", "webm", "avi", "m4v", "3g2"));
+
     public static final class Media {
         public final long id;
-        public final Uri uri;
+        public final Uri uri;            // content:// when indexed, file:// otherwise
+        public final boolean indexed;
         public final File file;
         public final String name;
-        public final long date, size;       // date: when taken (or modified), ms
+        public final long date, size;    // date: when taken (or modified), ms
         public final int width, height;
         public final boolean video;
         public final long duration;
-        Media(long id, Uri uri, File file, String name, long date, long size, int w, int h, boolean video, long duration) {
-            this.id = id; this.uri = uri; this.file = file; this.name = name; this.date = date; this.size = size;
-            this.width = w; this.height = h; this.video = video; this.duration = duration;
+        Media(long id, Uri uri, boolean indexed, File file, String name, long date, long size,
+              int w, int h, boolean video, long duration) {
+            this.id = id; this.uri = uri; this.indexed = indexed; this.file = file; this.name = name;
+            this.date = date; this.size = size; this.width = w; this.height = h; this.video = video; this.duration = duration;
         }
     }
 
     public static final class Album {
         public final File dir;
         public final String name;
+        public final boolean sdCard;
         public final List<Media> items = new ArrayList<>();
-        Album(File dir) { this.dir = dir; this.name = dir.getName(); }
+        Album(File dir, boolean sd) { this.dir = dir; this.name = dir.getName(); this.sdCard = sd; }
         public Media cover() { return items.isEmpty() ? null : items.get(0); }
+    }
+
+    private static final Set<String> ASKED = new HashSet<>();
+
+    private static final class Row {
+        long id, taken, size, duration; int w, h; boolean video;
+    }
+
+    public static String ext(String name) {
+        int d = name.lastIndexOf('.');
+        return d < 0 ? "" : name.substring(d + 1).toLowerCase(Locale.ROOT);
     }
 
     /** All items in the synced folders, newest first. */
     public static List<Media> load(Context c) {
-        List<File> roots = new ArrayList<>(Prefs.folders(c).values());
-        Uri files = MediaStore.Files.getContentUri("external");
-        String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATA,
-                MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN,
-                MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.SIZE,
-                MediaStore.Files.FileColumns.WIDTH, MediaStore.Files.FileColumns.HEIGHT,
-                MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DURATION};
-        String sel = MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
-                + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + "," + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
+        Map<String, Row> index = index(c);
         List<Media> out = new ArrayList<>();
-        try (Cursor cur = c.getContentResolver().query(files, cols, sel, null, null)) {
-            if (cur == null) return out;
-            while (cur.moveToNext()) {
-                String path = cur.getString(1);
-                if (path == null || !inside(path, roots) || path.contains("/.")) continue;
-                File f = new File(path);
-                long id = cur.getLong(0);
-                boolean video = cur.getInt(8) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
-                Uri uri = ContentUris.withAppendedId(video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                        : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
-                long taken = cur.getLong(3), modified = cur.getLong(4) * 1000;
-                out.add(new Media(id, uri, f, cur.getString(2) != null ? cur.getString(2) : f.getName(),
-                        taken > 0 ? taken : modified, cur.getLong(5), cur.getInt(6), cur.getInt(7), video, cur.getLong(9)));
-            }
-        }
+        List<String> toIndex = new ArrayList<>();
+        for (File root : Prefs.folders(c).values()) walk(root, false, index, out, toIndex);
+        synchronized (ASKED) { toIndex.removeAll(ASKED); ASKED.addAll(toIndex); }
+        if (!toIndex.isEmpty())     // tell Android about files it has missed (once each); the gallery refreshes when it's done
+            MediaScannerConnection.scanFile(c, toIndex.toArray(new String[0]), null, null);
         out.sort((a, b) -> Long.compare(b.date, a.date));
         return out;
     }
 
-    private static boolean inside(String path, List<File> roots) {
-        for (File r : roots) if (path.startsWith(r.getPath() + "/")) return true;
-        return false;
+    private static Map<String, Row> index(Context c) {
+        Map<String, Row> m = new HashMap<>();
+        String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATA,
+                MediaStore.MediaColumns.DATE_TAKEN, MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.WIDTH, MediaStore.Files.FileColumns.HEIGHT,
+                MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DURATION};
+        String sel = MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
+                + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + "," + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
+        try (Cursor cur = c.getContentResolver().query(MediaStore.Files.getContentUri("external"), cols, sel, null, null)) {
+            if (cur == null) return m;
+            while (cur.moveToNext()) {
+                String path = cur.getString(1);
+                if (path == null) continue;
+                Row r = new Row();
+                r.id = cur.getLong(0); r.taken = cur.getLong(2); r.size = cur.getLong(3);
+                r.w = cur.getInt(4); r.h = cur.getInt(5);
+                r.video = cur.getInt(6) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
+                r.duration = cur.getLong(7);
+                m.put(path, r);
+            }
+        } catch (Exception ignored) { /* index unavailable: the folders are still read */ }
+        return m;
+    }
+
+    private static void walk(File dir, boolean noMedia, Map<String, Row> index, List<Media> out, List<String> toIndex) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        boolean hidden = noMedia || new File(dir, ".nomedia").exists();
+        for (File f : kids) {
+            String n = f.getName();
+            if (n.startsWith(".")) continue;                       // .thumbnails, .trashed-…, .pending-…
+            if (f.isDirectory()) { walk(f, hidden, index, out, toIndex); continue; }
+            String e = ext(n);
+            boolean video = VIDEO.contains(e);
+            if (!video && !IMAGE.contains(e)) continue;
+            Row r = index.get(f.getPath());
+            if (r != null) {
+                Uri uri = ContentUris.withAppendedId(r.video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, r.id);
+                out.add(new Media(r.id, uri, true, f, n, r.taken > 0 ? r.taken : f.lastModified(), r.size,
+                        r.w, r.h, r.video, r.duration));
+            } else {
+                out.add(new Media(-(f.getPath().hashCode() & 0x7fffffffL) - 1, Uri.fromFile(f), false, f, n,
+                        f.lastModified(), f.length(), 0, 0, video, 0));
+                if (!hidden) toIndex.add(f.getPath());
+            }
+        }
     }
 
     /** One album per folder. Camera first, then the most recently changed. */
-    public static List<Album> albums(List<Media> all) {
+    public static List<Album> albums(Context c, List<Media> all) {
+        Set<String> sdRoots = new HashSet<>();
+        for (Map.Entry<String, File> r : Prefs.folders(c).entrySet())
+            if (r.getKey().startsWith("SD-")) sdRoots.add(r.getValue().getPath() + "/");
         Map<String, Album> m = new LinkedHashMap<>();
         for (Media x : all) {
             File d = x.file.getParentFile();
-            m.computeIfAbsent(d.getPath(), k -> new Album(d)).items.add(x);
+            m.computeIfAbsent(d.getPath(), k -> {
+                boolean sd = false;
+                for (String s : sdRoots) if ((k + "/").startsWith(s)) sd = true;
+                return new Album(d, sd);
+            }).items.add(x);
         }
         List<Album> out = new ArrayList<>(m.values());
         out.sort((a, b) -> {

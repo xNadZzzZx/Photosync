@@ -39,10 +39,13 @@ public class GalleryGrid {
     private final List<MediaRepo.Media> items = new ArrayList<>();
     private final Set<Long> selected = new LinkedHashSet<>();
     private boolean selecting;
-    private int spanIdx = 2;
+    private int spanIdx;
+    private final String key;
 
     public GalleryGrid(Context c, boolean dayHeaders, Listener l) {
         this.c = c; this.headers = dayHeaders; this.listener = l;
+        key = dayHeaders ? "span_pictures" : "span_album";
+        spanIdx = Math.max(0, Math.min(SPANS.length - 1, dev.photosync.app.Prefs.get(c).getInt(key, 2)));
         view = new RecyclerView(c);
         lm = new GridLayoutManager(c, SPANS[spanIdx]);
         lm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
@@ -72,6 +75,7 @@ public class GalleryGrid {
     }
 
     private void applySpan() {
+        dev.photosync.app.Prefs.get(c).edit().putInt(key, spanIdx).apply();
         lm.setSpanCount(SPANS[spanIdx]);
         adapter.notifyDataSetChanged();
     }

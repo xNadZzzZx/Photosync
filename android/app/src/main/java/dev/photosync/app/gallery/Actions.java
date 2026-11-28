@@ -86,7 +86,7 @@ public final class Actions {
             String sp = syncPath(c, m.file);
             File dest = unique(new File(bin, sp != null ? sp : "Other/" + m.file.getName()));
             dest.getParentFile().mkdirs();
-            if (m.file.renameTo(dest)) { changed.add(m.file); n++; }
+            if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) { changed.add(m.file); n++; }
         }
         scan(c, changed);
         syncSoon(c);
@@ -130,7 +130,7 @@ public final class Actions {
         for (Trashed t : items) {
             File dest = unique(fromSyncPath(c, t.syncPath));
             dest.getParentFile().mkdirs();
-            if (t.file.renameTo(dest)) changed.add(dest);
+            if (dev.photosync.app.core.LocalFolder.moveFile(t.file, dest)) changed.add(dest);
         }
         scan(c, changed);
         syncSoon(c);
@@ -201,7 +201,7 @@ public final class Actions {
         for (MediaRepo.Media m : items) {
             if (dir.equals(m.file.getParentFile())) continue;
             File dest = unique(new File(dir, m.file.getName()));
-            if (m.file.renameTo(dest)) { changed.add(m.file); changed.add(dest); n++; }
+            if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) { changed.add(m.file); changed.add(dest); n++; }
         }
         scan(c, changed);
         syncSoon(c);
@@ -209,15 +209,20 @@ public final class Actions {
     }
 
     // ------------------------------------------------------------------ share
+    /** A shareable content:// address (files Android hasn't indexed go through our FileProvider). */
+    static Uri shareUri(Context c, MediaRepo.Media m) {
+        return m.indexed ? m.uri : androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".files", m.file);
+    }
+
     public static void share(Activity a, List<MediaRepo.Media> items) {
         Intent i;
         if (items.size() == 1) {
-            i = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, items.get(0).uri)
+            i = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, shareUri(a, items.get(0)))
                     .setType(items.get(0).video ? "video/*" : "image/*");
         } else {
             ArrayList<Uri> uris = new ArrayList<>();
             boolean video = false, image = false;
-            for (MediaRepo.Media m : items) { uris.add(m.uri); if (m.video) video = true; else image = true; }
+            for (MediaRepo.Media m : items) { uris.add(shareUri(a, m)); if (m.video) video = true; else image = true; }
             i = new Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                     .setType(video && image ? "*/*" : video ? "video/*" : "image/*");
         }

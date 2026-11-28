@@ -123,7 +123,7 @@ public class LocalFolder implements Sync.Local {
     @Override public void move(String src, String dst) throws IOException {
         File s = file(src), d = file(dst);
         mkdirs(d.getParentFile());
-        if (!s.renameTo(d)) throw new IOException("Cannot move " + src + " to " + dst);
+        if (!moveFile(s, d)) throw new IOException("Cannot move " + src + " to " + dst);
         Sync.Entry e = entries.remove(src);
         state.cacheHash(dst, d.length(), d.lastModified(), e.hash, e.md5);
         entries.put(dst, new Sync.Entry(e.hash, d.length(), d.lastModified(), null, e.md5));
@@ -137,9 +137,23 @@ public class LocalFolder implements Sync.Local {
         File d = new File(new File(trashRoot, day), path);
         mkdirs(d.getParentFile());
         if (d.exists()) d = new File(d.getParentFile(), System.currentTimeMillis() + "_" + d.getName());
-        if (!s.renameTo(d)) throw new IOException("Cannot move " + path + " to trash");
+        if (!moveFile(s, d)) throw new IOException("Cannot move " + path + " to trash");
         entries.remove(path);
         changed(s);
+    }
+
+    /** Rename, or copy + delete when the two places are on different storage (phone vs. memory card). */
+    public static boolean moveFile(File src, File dst) {
+        if (src.renameTo(dst)) return true;
+        File part = new File(dst.getPath() + TEMP_SUFFIX);
+        try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(part)) {
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        } catch (IOException e) { part.delete(); return false; }
+        part.setLastModified(src.lastModified());
+        if (src.length() != part.length() || !part.renameTo(dst)) { part.delete(); return false; }
+        if (!src.delete()) { dst.delete(); return false; }
+        return true;
     }
 
     private void mkdirs(File dir) throws IOException {

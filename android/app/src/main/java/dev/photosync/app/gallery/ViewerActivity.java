@@ -69,7 +69,7 @@ public class ViewerActivity extends Activity {
         addBottom("Share", v -> Actions.share(this, Collections.singletonList(current())));
         addBottom("Details", v -> details());
         addBottom("Move", v -> Actions.chooseAlbum(this, Collections.singletonList(current()),
-                MediaRepo.albums(MediaRepo.load(this)), this::removeCurrent));
+                MediaRepo.albums(this, MediaRepo.load(this)), this::removeCurrent));
         addBottom("Delete", v -> Actions.confirmDelete(this, Collections.singletonList(current()), this::removeCurrent));
         root.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
@@ -198,8 +198,11 @@ public class ViewerActivity extends Activity {
             io.execute(() -> {
                 Bitmap bmp = null;
                 try {
-                    if (m.video) bmp = getContentResolver().loadThumbnail(m.uri, new android.util.Size(max / 2, max / 2), null);
-                    else bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), m.uri), (d, info, src) -> {
+                    android.util.Size half = new android.util.Size(max / 2, max / 2);
+                    if (m.video) bmp = m.indexed ? getContentResolver().loadThumbnail(m.uri, half, null)
+                            : android.media.ThumbnailUtils.createVideoThumbnail(m.file, half, null);
+                    else bmp = ImageDecoder.decodeBitmap(m.indexed ? ImageDecoder.createSource(getContentResolver(), m.uri)
+                            : ImageDecoder.createSource(m.file), (d, info, src) -> {
                         int w = info.getSize().getWidth(), hh = info.getSize().getHeight();
                         float f = Math.min(1f, (float) max / Math.max(w, hh));
                         if (f < 1f) d.setTargetSize(Math.max(1, Math.round(w * f)), Math.max(1, Math.round(hh * f)));

@@ -83,9 +83,15 @@ public class SyncWorker extends Worker {
             status(c, "Syncing...");
 
             LinkedHashMap<String, File> roots = Prefs.folders(c);
-            for (Map.Entry<String, File> r : roots.entrySet()) {
+            for (Iterator<Map.Entry<String, File>> it = roots.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, File> r = it.next();
                 boolean standard = r.getKey().equals("DCIM") || r.getKey().equals("Pictures");
                 if (standard) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
+                if (!r.getValue().isDirectory()) {
+                    // e.g. SD card taken out: skip it, so its photos are left alone everywhere (never "deleted")
+                    log(c, "Skipping " + r.getKey() + ": folder not found (" + r.getValue() + ")");
+                    it.remove();
+                }
             }
             List<String> results = new ArrayList<>();
             boolean anyTarget = false;

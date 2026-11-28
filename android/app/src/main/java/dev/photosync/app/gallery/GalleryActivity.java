@@ -31,15 +31,19 @@ public class GalleryActivity extends GridScreen {
     private RecyclerView albumsView;
     private final List<MediaRepo.Album> albums = new ArrayList<>();
     private TextView tabPictures, tabAlbums;
+    private GridLayoutManager albumLm;
+    static final int MIN_ALBUM_SPAN = 2, MAX_ALBUM_SPAN = 6;
     private boolean onAlbums;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         pictures = new GalleryGrid(this, true, this);
         albumsView = new RecyclerView(this);
-        albumsView.setLayoutManager(new GridLayoutManager(this, 3));
+        albumLm = new GridLayoutManager(this, albumSpan());
+        albumsView.setLayoutManager(albumLm);
         albumsView.setAdapter(new AlbumAdapter());
-        albumsView.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), Ui.dp(this, 24));
+        pinchAlbums();
+        albumsView.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), Ui.dp(this, 24));
         albumsView.setClipToPadding(false);
 
         LinearLayout tabs = new LinearLayout(this);
@@ -52,6 +56,49 @@ public class GalleryActivity extends GridScreen {
         onAlbums = b != null && b.getBoolean("albums");
         showTab(onAlbums);
         Actions.purgeOld();
+    }
+
+    // ------------------------------------------------------------------ album size
+    private int albumSpan() {
+        return Math.max(MIN_ALBUM_SPAN, Math.min(MAX_ALBUM_SPAN, Prefs.get(this).getInt("album_span", 4)));
+    }
+
+    private void setAlbumSpan(int span) {
+        span = Math.max(MIN_ALBUM_SPAN, Math.min(MAX_ALBUM_SPAN, span));
+        Prefs.get(this).edit().putInt("album_span", span).apply();
+        albumLm.setSpanCount(span);
+        albumsView.getAdapter().notifyDataSetChanged();
+    }
+
+    /** Pinch out = bigger albums (fewer per row), pinch in = smaller. */
+    private void pinchAlbums() {
+        android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(this,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    float acc = 1;
+                    @Override public boolean onScaleBegin(@NonNull android.view.ScaleGestureDetector d) { acc = 1; return true; }
+                    @Override public boolean onScale(@NonNull android.view.ScaleGestureDetector d) {
+                        acc *= d.getScaleFactor();
+                        if (acc > 1.3f) { setAlbumSpan(albumSpan() - 1); acc = 1; }
+                        else if (acc < 0.77f) { setAlbumSpan(albumSpan() + 1); acc = 1; }
+                        return true;
+                    }
+                });
+        albumsView.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull android.view.MotionEvent e) {
+                pinch.onTouchEvent(e);
+                return e.getPointerCount() > 1;
+            }
+            @Override public void onTouchEvent(@NonNull RecyclerView rv, @NonNull android.view.MotionEvent e) { pinch.onTouchEvent(e); }
+        });
+    }
+
+    private void chooseAlbumSize() {
+        String[] labels = {"Large (2 per row)", "3 per row", "Medium (4 per row)", "5 per row", "Small (6 per row)"};
+        new android.app.AlertDialog.Builder(this).setTitle("Album size")
+                .setSingleChoiceItems(labels, albumSpan() - MIN_ALBUM_SPAN, (d, which) -> {
+                    setAlbumSpan(which + MIN_ALBUM_SPAN);
+                    d.dismiss();
+                }).show();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -101,7 +148,7 @@ public class GalleryActivity extends GridScreen {
     @Override protected void show(List<MediaRepo.Media> fresh) {
         pictures.setItems(fresh);
         albums.clear();
-        albums.addAll(MediaRepo.albums(fresh));
+        albums.addAll(MediaRepo.albums(this, fresh));
         if (albumsView.getAdapter() != null) albumsView.getAdapter().notifyDataSetChanged();
         boolean showingGrid = content.getChildCount() > 0 && content.getChildAt(0) instanceof RecyclerView;
         if (!showingGrid || fresh.isEmpty()) render();
@@ -120,12 +167,14 @@ public class GalleryActivity extends GridScreen {
         more.setOnClickListener(v -> {
             PopupMenu pm = new PopupMenu(this, more);
             pm.getMenu().add(0, 1, 0, "Select");
-            pm.getMenu().add(0, 2, 1, "Recycle bin");
-            pm.getMenu().add(0, 3, 2, "Sync and settings");
+            if (onAlbums) pm.getMenu().add(0, 4, 1, "Album size…");
+            pm.getMenu().add(0, 2, 2, "Recycle bin");
+            pm.getMenu().add(0, 3, 3, "Sync and settings");
             pm.setOnMenuItemClickListener(it -> {
                 if (it.getItemId() == 1) { showTab(false); pictures.startSelection(); }
                 if (it.getItemId() == 2) startActivity(new Intent(this, TrashActivity.class));
                 if (it.getItemId() == 3) startActivity(new Intent(this, SyncSettingsActivity.class));
+                if (it.getItemId() == 4) chooseAlbumSize();
                 return true;
             });
             pm.show();
@@ -151,14 +200,14 @@ public class GalleryActivity extends GridScreen {
                 cover = new ImageView(GalleryActivity.this);
                 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 cover.setBackgroundColor(Ui.placeholder(GalleryActivity.this));
-                Ui.round(cover, 14);
+                Ui.round(cover, 10);
                 GalleryGrid.SquareFrame sq = new GalleryGrid.SquareFrame(GalleryActivity.this);
                 sq.addView(cover, new FrameLayout.LayoutParams(-1, -1));
                 v.addView(sq);
                 name = Ui.label(GalleryActivity.this, "", 14, Ui.text(GalleryActivity.this), true);
                 name.setSingleLine(true);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                name.setPadding(Ui.dp(GalleryActivity.this, 2), Ui.dp(GalleryActivity.this, 6), 0, 0);
+                name.setPadding(Ui.dp(GalleryActivity.this, 2), Ui.dp(GalleryActivity.this, 4), 0, 0);
                 count = Ui.label(GalleryActivity.this, "", 12, Ui.sub(GalleryActivity.this), false);
                 count.setPadding(Ui.dp(GalleryActivity.this, 2), 0, 0, 0);
                 v.addView(name);
@@ -171,8 +220,8 @@ public class GalleryActivity extends GridScreen {
         @NonNull @Override public H onCreateViewHolder(@NonNull ViewGroup p, int t) {
             LinearLayout v = new LinearLayout(GalleryActivity.this);
             v.setOrientation(LinearLayout.VERTICAL);
-            int pad = Ui.dp(GalleryActivity.this, 6);
-            v.setPadding(pad, pad, pad, Ui.dp(GalleryActivity.this, 12));
+            int pad = Ui.dp(GalleryActivity.this, 4);
+            v.setPadding(pad, pad, pad, Ui.dp(GalleryActivity.this, 8));
             v.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
             return new H(v);
         }
@@ -180,9 +229,13 @@ public class GalleryActivity extends GridScreen {
         @Override public void onBindViewHolder(@NonNull H h, int pos) {
             MediaRepo.Album a = albums.get(pos);
             h.album = a;
+            int span = albumLm.getSpanCount();
             h.name.setText(a.name);
-            h.count.setText(String.valueOf(a.items.size()));
-            Thumbs.load(GalleryActivity.this, h.cover, a.cover(), 400);
+            h.name.setTextSize(span >= 5 ? 11 : span == 4 ? 12.5f : 14);
+            h.count.setTextSize(span >= 5 ? 10 : 11.5f);
+            h.count.setText(a.items.size() + (a.sdCard ? "  ·  SD card" : ""));
+            int px = Math.min(480, getResources().getDisplayMetrics().widthPixels / span);
+            Thumbs.load(GalleryActivity.this, h.cover, a.cover(), Math.max(px, 160));
         }
 
         @Override public int getItemCount() { return albums.size(); }

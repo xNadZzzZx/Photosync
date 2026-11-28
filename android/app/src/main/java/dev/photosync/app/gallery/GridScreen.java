@@ -91,7 +91,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
         actions.addView(Ui.action(this, "Share", v -> { if (!grid().selection().isEmpty()) Actions.share(this, grid().selection()); }));
         actions.addView(Ui.action(this, "Move", v -> {
             if (grid().selection().isEmpty()) return;
-            Actions.chooseAlbum(this, grid().selection(), MediaRepo.albums(all), this::afterChange);
+            Actions.chooseAlbum(this, grid().selection(), MediaRepo.albums(this, all), this::afterChange);
         }));
         actions.addView(Ui.action(this, "Delete", v -> {
             if (grid().selection().isEmpty()) return;

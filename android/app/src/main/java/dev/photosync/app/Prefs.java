@@ -31,6 +31,7 @@ public final class Prefs {
         if (s == null) {
             m.put("DCIM", new File(storage(), Environment.DIRECTORY_DCIM));
             m.put("Pictures", new File(storage(), Environment.DIRECTORY_PICTURES));
+            addSdCard(c, m);
             return m;
         }
         for (String line : s.split("\n")) {
@@ -38,6 +39,20 @@ public final class Prefs {
             if (i > 0) m.put(line.substring(0, i), new File(line.substring(i + 1)));
         }
         return m;
+    }
+
+    /** A memory card's DCIM and Pictures (the camera can save there), when one is inserted. */
+    static void addSdCard(Context c, Map<String, File> m) {
+        android.os.storage.StorageManager sm = c.getSystemService(android.os.storage.StorageManager.class);
+        int n = 0;
+        for (android.os.storage.StorageVolume v : sm.getStorageVolumes()) {
+            if (!v.isRemovable() || v.getDirectory() == null) continue;
+            String suffix = n++ == 0 ? "" : "-" + n;
+            for (String d : new String[]{Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES}) {
+                File f = new File(v.getDirectory(), d);
+                if (f.isDirectory()) m.put("SD-" + d + suffix, f);
+            }
+        }
     }
 
     public static void setFolders(Context c, Map<String, File> m) {
