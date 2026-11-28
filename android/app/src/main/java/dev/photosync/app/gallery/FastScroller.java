@@ -25,9 +25,11 @@ public class FastScroller extends FrameLayout {
     private final TextView bubble;
     private final Label label;
     private boolean dragging;
-    private final Runnable hide = () -> {
+    private final Runnable hide = this::fadeOut;
+
+    private void fadeOut() {
         if (!dragging) { thumb.animate().alpha(0).setDuration(300); bubble.animate().alpha(0).setDuration(200); }
-    };
+    }
 
     public FastScroller(Context c, RecyclerView list, Label label) {
         super(c);
