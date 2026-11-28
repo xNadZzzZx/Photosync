@@ -14,7 +14,7 @@ public class AlbumActivity extends GridScreen {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         dir = new File(getIntent().getStringExtra("dir"));
-        grid = new GalleryGrid(this, false, this);
+        grid = new GalleryGrid(this, true, this);
         content.addView(grid.container, new FrameLayout.LayoutParams(-1, -1));
         normalBar();
     }
@@ -23,7 +23,7 @@ public class AlbumActivity extends GridScreen {
 
     @Override protected void show(List<MediaRepo.Media> fresh) {
         List<MediaRepo.Media> mine = MediaRepo.inDir(fresh, dir);
-        grid.setItems(mine);
+        grid.setItems(Library.sortedMedia(this, mine));
         if (mine.isEmpty() && !grid.selecting()) finish();     // album emptied (moved or deleted)
         else normalBar();
     }
@@ -35,10 +35,28 @@ public class AlbumActivity extends GridScreen {
         actions.removeAllViews();
         actions.addView(Ui.action(this, grid.items().size() + "", null));
         actions.addView(Ui.action(this, "Select", v -> grid.startSelection()));
-        actions.addView(Ui.action(this, "Size", v -> new android.app.AlertDialog.Builder(this)
-                .setTitle("Picture size (or pinch the grid)")
-                .setSingleChoiceItems(GalleryGrid.SIZE_NAMES, grid.size(), (d, w) -> { grid.setSize(w); d.dismiss(); })
-                .show()));
+        android.widget.TextView more = Ui.action(this, "⋮", null);
+        more.setOnClickListener(v -> {
+            android.widget.PopupMenu pm = new android.widget.PopupMenu(this, more);
+            pm.getMenu().add(0, 1, 0, "Sort pictures…");
+            pm.getMenu().add(0, 2, 1, "Group by…");
+            pm.getMenu().add(0, 3, 2, "View size…");
+            pm.setOnMenuItemClickListener(it -> {
+                String[] opts = it.getItemId() == 1 ? Library.PHOTO_SORTS : it.getItemId() == 2 ? Library.GROUPS : GalleryGrid.SIZE_NAMES;
+                int cur = it.getItemId() == 1 ? Library.photoSort(this) : it.getItemId() == 2 ? Library.group(this) : grid.size();
+                new android.app.AlertDialog.Builder(this).setTitle(it.getTitle())
+                        .setSingleChoiceItems(opts, cur, (d, w) -> {
+                            if (it.getItemId() == 1) Library.setPhotoSort(this, w);
+                            else if (it.getItemId() == 2) Library.setGroup(this, w);
+                            else grid.setSize(w);
+                            d.dismiss();
+                            show(all);
+                        }).show();
+                return true;
+            });
+            pm.show();
+        });
+        actions.addView(more);
         title.setOnClickListener(v -> finish());
         title.setCompoundDrawablePadding(Ui.dp(this, 8));
         title.setText("‹  " + dir.getName());

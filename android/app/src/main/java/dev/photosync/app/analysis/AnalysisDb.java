@@ -23,7 +23,7 @@ public class AnalysisDb extends SQLiteOpenHelper {
         return instance;
     }
 
-    private AnalysisDb(Context c) { super(c, "analysis.db", null, 1); }
+    private AnalysisDb(Context c) { super(c, "analysis.db", null, 2); }
 
     @Override public void onCreate(SQLiteDatabase d) {
         d.execSQL("CREATE TABLE analyzed (path TEXT PRIMARY KEY, mtime INTEGER)");
@@ -36,9 +36,26 @@ public class AnalysisDb extends SQLiteOpenHelper {
         d.execSQL("CREATE INDEX faces_person ON faces(person)");
         d.execSQL("CREATE TABLE persons (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, centroid BLOB, n INTEGER, "
                 + "cover INTEGER, hidden INTEGER DEFAULT 0)");
+        createV2(d);
     }
 
-    @Override public void onUpgrade(SQLiteDatabase d, int o, int n) {}
+    /** Version 2: places (from the photo's GPS position) and translated labels. */
+    private static void createV2(SQLiteDatabase d) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS places (path TEXT, place TEXT, norm TEXT, rank INTEGER)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS places_path ON places(path)");
+        d.execSQL("CREATE TABLE IF NOT EXISTS geo (path TEXT PRIMARY KEY)");
+        d.execSQL("CREATE TABLE IF NOT EXISTS geocache (k TEXT PRIMARY KEY, places TEXT)");
+        d.execSQL("CREATE TABLE IF NOT EXISTS translations (en TEXT, lang TEXT, tr TEXT, norm TEXT, PRIMARY KEY (en, lang))");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase d, int o, int n) { if (o < 2) createV2(d); }
+
+    /** Lower case without accents, so "rzeszow" finds "Rzeszów" and "plaza" finds "plaża". */
+    public static String norm(String s) {
+        if (s == null) return "";
+        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        return n.replace('ł', 'l').replace('Ł', 'L').replace('ø', 'o').replace('đ', 'd').toLowerCase(Locale.ROOT).trim();
+    }
 
     // ------------------------------------------------------------------ bookkeeping
     public synchronized boolean isAnalyzed(String path, long mtime) {
@@ -66,6 +83,8 @@ public class AnalysisDb extends SQLiteOpenHelper {
         d.delete("analyzed", "path=?", new String[]{path});
         d.delete("labels", "path=?", new String[]{path});
         d.delete("faces", "path=?", new String[]{path});
+        d.delete("places", "path=?", new String[]{path});
+        d.delete("geo", "path=?", new String[]{path});
     }
 
     /** Files that were renamed or moved keep what was found in them. */
@@ -73,13 +92,13 @@ public class AnalysisDb extends SQLiteOpenHelper {
         SQLiteDatabase d = getWritableDatabase();
         ContentValues v = new ContentValues();
         v.put("path", to);
-        for (String t : new String[]{"analyzed", "labels", "faces"}) d.update(t, v, "path=?", new String[]{from});
+        for (String t : new String[]{"analyzed", "labels", "faces", "places", "geo"}) d.update(t, v, "path=?", new String[]{from});
     }
 
     /** Drop entries for files that no longer exist. */
     public synchronized void prune(Set<String> existing) {
         List<String> gone = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT path FROM analyzed", null)) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT path FROM analyzed UNION SELECT path FROM geo", null)) {
             while (c.moveToNext()) if (!existing.contains(c.getString(0))) gone.add(c.getString(0));
         }
         for (String p : gone) forget(p);
@@ -299,20 +318,108 @@ public class AnalysisDb extends SQLiteOpenHelper {
         return out;
     }
 
-    /** Photos whose label or person name contains the query (e.g. "dog", "Anna"). */
+    /** Photos matching the query: things (English or translated: "dog", "pies"), people's names, places. */
     public synchronized Set<String> search(String q) {
         Set<String> out = new HashSet<>();
-        String like = "%" + q.toLowerCase(Locale.ROOT).trim() + "%";
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT DISTINCT path FROM labels WHERE LOWER(label) LIKE ?",
-                new String[]{like})) { while (c.moveToNext()) out.add(c.getString(0)); }
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT DISTINCT f.path FROM faces f JOIN persons p ON p.id = f.person "
-                + "WHERE LOWER(p.name) LIKE ?", new String[]{like})) { while (c.moveToNext()) out.add(c.getString(0)); }
+        String nq = norm(q);
+        if (nq.isEmpty()) return out;
+        String like = "%" + nq + "%";
+        SQLiteDatabase d = getReadableDatabase();
+        try (Cursor c = d.rawQuery("SELECT DISTINCT path FROM labels WHERE LOWER(label) LIKE ? "
+                + "OR label IN (SELECT en FROM translations WHERE norm LIKE ?)", new String[]{like, like})) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        try (Cursor c = d.rawQuery("SELECT DISTINCT path FROM places WHERE norm LIKE ?", new String[]{like})) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        Set<Long> people = new HashSet<>();
+        for (Person p : persons()) if (p.name != null && norm(p.name).contains(nq)) people.add(p.id);
+        for (long id : people) out.addAll(pathsOf(id));
         return out;
+    }
+
+    // ------------------------------------------------------------------ places
+    public synchronized boolean geoDone(String path) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM geo WHERE path=?", new String[]{path})) { return c.moveToFirst(); }
+    }
+
+    public synchronized Set<String> geoDoneAll() {
+        Set<String> out = new HashSet<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT path FROM geo", null)) { while (c.moveToNext()) out.add(c.getString(0)); }
+        return out;
+    }
+
+    public synchronized void savePlaces(String path, List<String> places) {
+        SQLiteDatabase d = getWritableDatabase();
+        d.delete("places", "path=?", new String[]{path});
+        int rank = 0;
+        for (String p : places) {
+            ContentValues v = new ContentValues();
+            v.put("path", path); v.put("place", p); v.put("norm", norm(p)); v.put("rank", rank++);
+            d.insert("places", null, v);
+        }
+        ContentValues v = new ContentValues();
+        v.put("path", path);
+        d.insertWithOnConflict("geo", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    public synchronized String cachedPlaces(String key) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT places FROM geocache WHERE k=?", new String[]{key})) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
+    }
+
+    public synchronized void cachePlaces(String key, String places) {
+        ContentValues v = new ContentValues();
+        v.put("k", key); v.put("places", places);
+        getWritableDatabase().insertWithOnConflict("geocache", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    public synchronized List<String> placesIn(String path) {
+        List<String> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT place FROM places WHERE path=? ORDER BY rank", new String[]{path})) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        return out;
+    }
+
+    /** Cities/countries with the most photos, for suggestions. */
+    public synchronized List<String> topPlaces(int max) {
+        List<String> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT place, COUNT(DISTINCT path) n FROM places WHERE rank < 2 "
+                + "GROUP BY norm ORDER BY n DESC LIMIT " + max, null)) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ translations
+    public synchronized List<String> untranslated(String lang) {
+        List<String> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT DISTINCT label FROM labels WHERE label NOT IN "
+                + "(SELECT en FROM translations WHERE lang=?)", new String[]{lang})) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        return out;
+    }
+
+    public synchronized void saveTranslation(String en, String lang, String tr) {
+        ContentValues v = new ContentValues();
+        v.put("en", en); v.put("lang", lang); v.put("tr", tr); v.put("norm", norm(tr));
+        getWritableDatabase().insertWithOnConflict("translations", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    /** Label in the given language if translated, else English. */
+    public synchronized String translate(String en, String lang) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT tr FROM translations WHERE en=? AND lang=?", new String[]{en, lang})) {
+            return c.moveToFirst() ? c.getString(0) : en;
+        }
     }
 
     public synchronized void clearAll() {
         SQLiteDatabase d = getWritableDatabase();
-        for (String t : new String[]{"analyzed", "labels", "faces", "persons"}) d.delete(t, null, null);
+        for (String t : new String[]{"analyzed", "labels", "faces", "persons", "places", "geo", "geocache", "translations"})
+            d.delete(t, null, null);
     }
 
     // ------------------------------------------------------------------ vectors

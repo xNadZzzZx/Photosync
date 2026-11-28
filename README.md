@@ -177,7 +177,10 @@ The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval,
 - **🔍** searches file and album names.
 - **Viewer:** swipe, pinch or double-tap to zoom, tap ▶ for videos. At the bottom: **♡ Favourite, Edit, Share,
   Delete, ⋮** (Details, Rotate, Rename, Move/Copy to album, Set as wallpaper, Open with, Slideshow).
-- **Long-press** pictures to select several, then **All, Share, Delete, ⋮** (Move/Copy to album, Favourites).
+- **Long-press** pictures to select several, then **All, Share, Move, Delete, ⋮** (Copy to album, Favourites).
+  Photos that are in an album (not in the Camera folder) show a small ▣ in the corner.
+- **⋮ → Sort pictures…** (date taken or added, newest or oldest first, name, size) and **⋮ → Group by…** (day,
+  month, year). In Albums: **⋮ → Sort albums…** (newest/oldest first, name, most items).
 - **⋮ → Slideshow** plays the current list; tap to stop.
 - **⟳** syncs now. If **⋮** turns red, something needs attention; see Sync and settings.
 
@@ -187,11 +190,16 @@ Open **☰ → People → Turn on** (or the switch in Sync and settings). PhotoS
 the background, a batch at a time:
 - **People:** faces are grouped by similarity. Tap a group and **Add name**. Long-press to rename, join two groups
   that are the same person ("Same person as…"), or hide a group.
-- **Things:** each photo gets labels such as Dog, Cat, Beach, Car, Food, Flower (in English).
-- **🔍 Search** then finds people's names and things, and shows suggestions to tap.
-- **Details** in the viewer list the people and things found.
+- **Things:** each photo gets labels such as Dog, Cat, Beach, Car, Food, Flower. They are translated to Polish on
+  the device (Google's offline translator, dictionary downloaded once over Wi-Fi), so "pies" and "dog" both work.
+- **Places:** if the camera saved the position in the photo, Android looks up the place names (city, region, country,
+  in Polish and English), so "Egypt", "Egipt" or "rzeszow" find those photos.
+- **🔍 Search** finds things, people's names, places, files and albums, ignoring Polish letters (ż/z, ó/o…),
+  and shows suggestions to tap.
+- **Details** in the viewer list the place, people and things found.
 
-Everything runs on the phone or tablet. Nothing is uploaded, and none of it is synced to Drive, the NAS or the PC.
+Faces and things are found on the phone or tablet; nothing is uploaded, and none of it is synced to Drive, the NAS
+or the PC. Only the photo's position is sent to Android's place-name service (to get "Rzeszów" from the numbers).
 **Sync and settings → Delete all face and search data** removes it all.
 
 ### Mobile data

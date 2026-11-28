@@ -89,6 +89,10 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
         title.setTextSize(20);
         actions.addView(Ui.action(this, "All", v -> grid().selectAll()));
         actions.addView(Ui.action(this, "Share", v -> { if (!grid().selection().isEmpty()) Actions.share(this, grid().selection()); }));
+        actions.addView(Ui.action(this, "Move", v -> {
+            if (grid().selection().isEmpty()) return;
+            Actions.chooseAlbum(this, grid().selection(), MediaRepo.albums(this, all), false, this::afterChange);
+        }));
         actions.addView(Ui.action(this, "Delete", v -> {
             if (grid().selection().isEmpty()) return;
             Actions.confirmDelete(this, grid().selection(), this::afterChange);
@@ -98,7 +102,6 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
             List<MediaRepo.Media> sel = grid().selection();
             if (sel.isEmpty()) return;
             android.widget.PopupMenu pm = new android.widget.PopupMenu(this, more);
-            pm.getMenu().add(0, 1, 0, "Move to album");
             pm.getMenu().add(0, 2, 1, "Copy to album");
             pm.getMenu().add(0, 3, 2, "Add to Favourites");
             pm.getMenu().add(0, 4, 3, "Remove from Favourites");

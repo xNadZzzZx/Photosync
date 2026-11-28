@@ -217,7 +217,13 @@ public class ViewerActivity extends Activity {
         s.append(Formatter.formatShortFileSize(this, m.size)).append("\n");
         if (m.video) s.append("Length ").append(Ui.duration(m.duration)).append("\n");
         dev.photosync.app.analysis.AnalysisDb adb = dev.photosync.app.analysis.AnalysisDb.get(this);
-        List<String> names = adb.namesIn(m.file.getPath()), things = adb.labelsIn(m.file.getPath());
+        List<String> names = adb.namesIn(m.file.getPath()), things = new ArrayList<>();
+        for (String l : adb.labelsIn(m.file.getPath())) {
+            String pl = adb.translate(l, "pl");
+            things.add(pl.equalsIgnoreCase(l) ? l : l + " / " + pl);
+        }
+        List<String> places = adb.placesIn(m.file.getPath());
+        if (!places.isEmpty()) s.append("\nPlace: ").append(String.join(", ", places.subList(0, Math.min(4, places.size()))));
         if (!names.isEmpty()) s.append("\nPeople: ").append(String.join(", ", names));
         if (!things.isEmpty()) s.append("\nFound: ").append(String.join(", ", things));
         s.append("\nAlbum: ").append(m.file.getParentFile().getName());

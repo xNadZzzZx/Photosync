@@ -62,7 +62,12 @@ public class GalleryGrid {
             for (int i = Math.min(pos, rows.size() - 1); i >= 0; i--)
                 if (rows.get(i) instanceof String) return (String) rows.get(i);
             Object r = pos < rows.size() ? rows.get(pos) : null;
-            return r instanceof MediaRepo.Media ? monthLabel(((MediaRepo.Media) r).date) : null;
+            if (!(r instanceof MediaRepo.Media)) return null;
+            MediaRepo.Media m = (MediaRepo.Media) r;
+            int ps = Library.photoSort(c);
+            return ps == 4 ? m.name.substring(0, 1).toUpperCase(Locale.ROOT)
+                    : ps == 5 ? android.text.format.Formatter.formatShortFileSize(c, m.size)
+                    : monthLabel(Library.dateOf(c, m));
         });
         view.setClipToPadding(false);
         view.setPadding(0, 0, 0, Ui.dp(c, 80));
@@ -99,6 +104,10 @@ public class GalleryGrid {
         if (span != lm.getSpanCount()) { lm.setSpanCount(span); adapter.notifyDataSetChanged(); }
     }
 
+    private static String yearLabel(long ms) {
+        return new SimpleDateFormat("yyyy", Locale.getDefault()).format(new Date(ms));
+    }
+
     private static String monthLabel(long ms) {
         return new SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(new Date(ms));
     }
@@ -108,9 +117,12 @@ public class GalleryGrid {
         items.addAll(list);
         rows.clear();
         String last = null;
+        boolean grouped = headers && Library.grouped(c);
+        int group = Library.group(c);
         for (MediaRepo.Media m : list) {
-            if (headers) {
-                String h = dayLabel(m.date);
+            if (grouped) {
+                long d = Library.dateOf(c, m);
+                String h = group == 1 ? monthLabel(d) : group == 2 ? yearLabel(d) : dayLabel(d);
                 if (!h.equals(last)) { rows.add(h); last = h; }
             }
             rows.add(m);
@@ -202,7 +214,7 @@ public class GalleryGrid {
 
     private class Cell extends RecyclerView.ViewHolder {
         final ImageView img;
-        final TextView badge, check;
+        final TextView badge, check, album;
         MediaRepo.Media m;
 
         Cell(SquareFrame f) {
@@ -218,6 +230,13 @@ public class GalleryGrid {
             FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
             bp.setMargins(0, 0, Ui.dp(c, 6), Ui.dp(c, 4));
             f.addView(badge, bp);
+            album = Ui.label(c, "▣", 12, Ui.WHITE, true);     // "this photo is in an album, not Camera"
+            album.setGravity(Gravity.CENTER);
+            album.setBackground(Ui.pill(0x88000000, Ui.dp(c, 6)));
+            int as = Ui.dp(c, 20);
+            FrameLayout.LayoutParams ap = new FrameLayout.LayoutParams(as, as, Gravity.END | Gravity.TOP);
+            ap.setMargins(0, Ui.dp(c, 5), Ui.dp(c, 5), 0);
+            f.addView(album, ap);
             check = Ui.label(c, "", 13, Ui.WHITE, true);
             check.setGravity(Gravity.CENTER);
             int s = Ui.dp(c, 22);
@@ -240,6 +259,7 @@ public class GalleryGrid {
             int px = Math.max(160, Math.max(view.getWidth(), 1) / lm.getSpanCount());
             Thumbs.load(c, img, m, Math.min(px, 480));
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
+            album.setVisibility(inCamera(m) ? View.GONE : View.VISIBLE);
             boolean on = selected.contains(m.id);
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
             check.setText(on ? "✓" : "");
@@ -254,6 +274,19 @@ public class GalleryGrid {
             d.setStroke(Ui.dp(c, 2), Color.WHITE);
             return d;
         }
+    }
+
+    private Set<String> cameraDirs;
+
+    /** Camera folders (phone and memory card); photos elsewhere get the album badge. */
+    private boolean inCamera(MediaRepo.Media m) {
+        if (cameraDirs == null) {
+            cameraDirs = new HashSet<>();
+            for (Map.Entry<String, java.io.File> r : dev.photosync.app.Prefs.folders(c).entrySet())
+                if (r.getKey().startsWith("DCIM") || r.getKey().startsWith("SD-DCIM"))
+                    cameraDirs.add(new java.io.File(r.getValue(), "Camera").getPath());
+        }
+        return cameraDirs.contains(m.file.getParent());
     }
 
     /** A cell that is always as tall as it is wide. */

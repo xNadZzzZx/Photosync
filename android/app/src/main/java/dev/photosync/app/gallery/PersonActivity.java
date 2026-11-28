@@ -32,7 +32,7 @@ public class PersonActivity extends GridScreen {
         Set<String> paths = AnalysisDb.get(this).pathsOf(personId);
         List<MediaRepo.Media> mine = new ArrayList<>();
         for (MediaRepo.Media m : fresh) if (paths.contains(m.file.getPath())) mine.add(m);
-        grid.setItems(mine);
+        grid.setItems(Library.sortedMedia(this, mine));
         normalBar();
     }
 

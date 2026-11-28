@@ -210,12 +210,14 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             case FAVOURITES: return Library.favourites(this, vis);
             case RECENT: return recent(vis);
             case SEARCH: {
-                String q = query.toLowerCase(Locale.ROOT).trim();
+                String q = dev.photosync.app.analysis.AnalysisDb.norm(query);
                 if (q.isEmpty()) return out;
-                Set<String> found = dev.photosync.app.analysis.AnalysisDb.get(this).search(q);   // "dog", "beach", "Anna"
+                // things ("dog"/"pies"), people's names, places ("Egypt", "rzeszow"), file and album names
+                Set<String> found = dev.photosync.app.analysis.AnalysisDb.get(this).search(q);
                 for (MediaRepo.Media m : all)
-                    if (found.contains(m.file.getPath()) || m.name.toLowerCase(Locale.ROOT).contains(q)
-                            || m.file.getParentFile().getName().toLowerCase(Locale.ROOT).contains(q)) out.add(m);
+                    if (found.contains(m.file.getPath())
+                            || dev.photosync.app.analysis.AnalysisDb.norm(m.name).contains(q)
+                            || dev.photosync.app.analysis.AnalysisDb.norm(m.file.getParentFile().getName()).contains(q)) out.add(m);
                 return out;
             }
             default: return vis;
@@ -248,7 +250,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
                 content.addView(list.isEmpty() ? empty(section == Section.HIDDEN ? "No hidden albums."
                         : "No albums yet.") : albumGrid.container, new FrameLayout.LayoutParams(-1, -1));
             } else {
-                List<MediaRepo.Media> list = mediaFor(section);
+                List<MediaRepo.Media> list = section == Section.RECENT ? mediaFor(section)
+                        : Library.sortedMedia(this, mediaFor(section));
                 photos.setItems(list);
                 String none = section == Section.FAVOURITES ? "No favourites yet. Tap ♡ when viewing a picture."
                         : section == Section.SEARCH ? (query.trim().isEmpty() ? searchHint() : "Nothing found.")
@@ -274,8 +277,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setGravity(Gravity.CENTER);
-            box.addView(empty("Find the people in your photos, and things like dogs, cars or beaches, so you can name "
-                    + "people and search for them.\n\nEverything happens on this device. Nothing is uploaded, and face data "
+            box.addView(empty("Find the people in your photos, things like dogs, cars or beaches, and where photos were "
+                    + "taken, so you can name people and search in Polish or English.\n\nEverything happens on this device. Nothing is uploaded, and face data "
                     + "is not synced to your PC, Google Drive or the NAS."));
             TextView on = Ui.action(this, "Turn on", v -> {
                 dev.photosync.app.analysis.AnalyzeWorker.setOn(this, true);
@@ -307,8 +310,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     private String searchHint() {
         return dev.photosync.app.analysis.AnalyzeWorker.on(this)
-                ? "Search for things (dog, cat, beach, car, food…), people's names, files or albums."
-                : "Search file or album names.\n\nTo search for things like dogs or for people, turn on People in the menu.";
+                ? "Search for things (dog / pies, beach / plaża…), people's names, places (Egypt, Rzeszów), files or albums."
+                : "Search file or album names.\n\nTo search for things, people and places, turn on People in the menu.";
     }
 
     /** Tappable suggestions: named people and the most common things found. */
@@ -319,7 +322,9 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
         if (dev.photosync.app.analysis.AnalyzeWorker.on(this)) {
             for (dev.photosync.app.analysis.AnalysisDb.Person p : People.visible(this, false))
                 if (p.name != null && !p.name.isEmpty()) words.add(p.name);
-            words.addAll(dev.photosync.app.analysis.AnalysisDb.get(this).topLabels(20));
+            dev.photosync.app.analysis.AnalysisDb adb = dev.photosync.app.analysis.AnalysisDb.get(this);
+            words.addAll(adb.topPlaces(8));
+            for (String l : adb.topLabels(20)) words.add(adb.translate(l, "pl"));
         }
         for (String w : words) {
             TextView chip = Ui.label(this, w, 14, Ui.text(this), false);
@@ -366,6 +371,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             PopupMenu pm = new PopupMenu(this, more);
             if (mediaSection()) {
                 pm.getMenu().add(0, 1, 0, "Select");
+                pm.getMenu().add(0, 9, 1, "Sort pictures…");
+                pm.getMenu().add(0, 10, 1, "Group by…");
                 pm.getMenu().add(0, 5, 1, "Slideshow");
             } else if (albumsSection()) {
                 pm.getMenu().add(0, 6, 1, "Sort albums…");
@@ -387,6 +394,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
                     case 7: dev.photosync.app.analysis.AnalyzeWorker.scanNow(this);
                         Toast.makeText(this, "Looking for new photos…", Toast.LENGTH_SHORT).show(); break;
                     case 8: hiddenPeople(); break;
+                    case 9: choose("Sort pictures", Library.PHOTO_SORTS, Library.photoSort(this), w -> Library.setPhotoSort(this, w)); break;
+                    case 10: choose("Group by", Library.GROUPS, Library.group(this), w -> Library.setGroup(this, w)); break;
                 }
                 return true;
             });
@@ -406,6 +415,16 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
                     if (alb) albumGrid.setSize(which); else photos.setSize(which);
                     d.dismiss();
                 }).show();
+    }
+
+    interface Pick { void set(int which); }
+
+    private void choose(String title, String[] options, int current, Pick pick) {
+        new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(options, current, (d, w) -> {
+            pick.set(w);
+            d.dismiss();
+            render();
+        }).show();
     }
 
     private void hiddenPeople() {

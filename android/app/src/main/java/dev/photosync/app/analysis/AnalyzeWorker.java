@@ -6,6 +6,7 @@ import androidx.annotation.NonNull;
 import androidx.work.*;
 
 import java.util.*;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -72,7 +73,25 @@ public class AnalyzeWorker extends Worker {
                 if (n % 10 == 0) progress(c, "Looked at " + (finished + n) + " of " + total + " photos…");
             }
             boolean more = finished + n < total;
-            progress(c, more ? "Looked at " + (finished + n) + " of " + total + " photos…"
+
+            // where photos were taken (needs the internet; positions close together share one lookup)
+            boolean placesPending = false;
+            if (Places.available() && !isStopped()) {
+                Places places = new Places(c);
+                Set<String> geoDone = db.geoDoneAll();
+                for (MediaRepo.Media m : photos) {
+                    if (geoDone.contains(m.file.getPath())) continue;
+                    if (isStopped() || System.currentTimeMillis() - t0 > BATCH_MS) { placesPending = true; break; }
+                    if (!places.locate(m.file)) { placesPending = false; break; }   // offline: next run
+                }
+            }
+            // translate labels so search works in Polish (and the phone's language)
+            if (!isStopped() && System.currentTimeMillis() - t0 < BATCH_MS)
+                Translations.fill(db, t0 + BATCH_MS);
+            more |= placesPending;
+
+            progress(c, finished + n < total ? "Looked at " + (finished + n) + " of " + total + " photos…"
+                    : placesPending ? "Finding where photos were taken…"
                     : "All " + total + " photos looked at" + (an.canRecogniseFaces() ? "" : " (face recognition missing in this build)"));
             if (more && !isStopped() && on(c))       // carry on with the next batch
                 WorkManager.getInstance(c).enqueueUniqueWork(NAME, ExistingWorkPolicy.APPEND_OR_REPLACE,

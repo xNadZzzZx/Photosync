@@ -71,17 +71,58 @@ public final class Library {
     }
 
     // --- album order
-    public static final String[] SORTS = {"Most recent", "Name", "Most items"};
+    public static final String[] SORTS = {"Newest first (Camera at the top)", "Newest first", "Oldest first", "Name A–Z", "Most items"};
 
-    public static int sort(Context c) { return p(c).getInt("album_sort", 0); }
+    public static int sort(Context c) { return p(c).getInt("album_sort2", 0); }
 
-    public static void setSort(Context c, int s) { p(c).edit().putInt("album_sort", s).apply(); }
+    public static void setSort(Context c, int s) { p(c).edit().putInt("album_sort2", s).apply(); }
 
     public static List<MediaRepo.Album> sorted(Context c, List<MediaRepo.Album> albums) {
         List<MediaRepo.Album> out = new ArrayList<>(albums);
-        int s = sort(c);
-        if (s == 1) out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-        else if (s == 2) out.sort((a, b) -> Integer.compare(b.items.size(), a.items.size()));
-        return out;                         // 0: as loaded (Camera first, then most recent)
+        switch (sort(c)) {
+            case 1: out.sort((a, b) -> Long.compare(b.cover().date, a.cover().date)); break;
+            case 2: out.sort((a, b) -> Long.compare(oldest(a), oldest(b))); break;
+            case 3: out.sort((a, b) -> a.name.compareToIgnoreCase(b.name)); break;
+            case 4: out.sort((a, b) -> Integer.compare(b.items.size(), a.items.size())); break;
+            default: break;                 // as loaded: Camera first, then most recent
+        }
+        return out;
     }
+
+    private static long oldest(MediaRepo.Album a) { return a.items.get(a.items.size() - 1).date; }
+
+    // --- picture order and grouping
+    public static final String[] PHOTO_SORTS = {"Date taken – newest first", "Date taken – oldest first",
+            "Date added – newest first", "Date added – oldest first", "Name A–Z", "Size – largest first"};
+    public static final String[] GROUPS = {"Day", "Month", "Year", "No grouping"};
+
+    public static int photoSort(Context c) { return p(c).getInt("photo_sort", 0); }
+
+    public static void setPhotoSort(Context c, int s) { p(c).edit().putInt("photo_sort", s).apply(); }
+
+    public static int group(Context c) { return p(c).getInt("photo_group", 0); }
+
+    public static void setGroup(Context c, int g) { p(c).edit().putInt("photo_group", g).apply(); }
+
+    /** Date shown/grouped by: when taken, or when added (file date) for the "date added" orders. */
+    public static long dateOf(Context c, MediaRepo.Media m) {
+        int s = photoSort(c);
+        return s == 2 || s == 3 ? m.file.lastModified() : m.date;
+    }
+
+    public static List<MediaRepo.Media> sortedMedia(Context c, List<MediaRepo.Media> list) {
+        List<MediaRepo.Media> out = new ArrayList<>(list);
+        switch (photoSort(c)) {
+            case 1: out.sort((a, b) -> Long.compare(a.date, b.date)); break;
+            case 2: out.sort((a, b) -> Long.compare(b.file.lastModified(), a.file.lastModified())); break;
+            case 3: out.sort((a, b) -> Long.compare(a.file.lastModified(), b.file.lastModified())); break;
+            case 4: out.sort((a, b) -> a.name.compareToIgnoreCase(b.name)); break;
+            case 5: out.sort((a, b) -> Long.compare(b.size, a.size)); break;
+            default: out.sort((a, b) -> Long.compare(b.date, a.date)); break;
+        }
+        return out;
+    }
+
+    /** Group headers only make sense when sorted by a date. */
+    public static boolean grouped(Context c) { return photoSort(c) <= 3 && group(c) != 3; }
 }

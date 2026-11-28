@@ -97,9 +97,10 @@ public class SyncSettingsActivity extends Activity {
         button(col, "Turn off background sync", v -> { SyncWorker.stop(this); toast("Background sync is off"); });
 
         section(col, "People and things");
-        text(col, 13).setText("Finds faces (so you can name people) and things like dogs, cars or beaches, for search. "
-                + "Runs only on this device; nothing is uploaded or synced.");
-        CheckBox ai = check(col, "Find people and things in my photos", dev.photosync.app.analysis.AnalyzeWorker.on(this));
+        text(col, 13).setText("Finds faces (so you can name people), things like dogs, cars or beaches, and the place a photo "
+                + "was taken, for search in Polish or English. Runs on this device; only the place names are looked up "
+                + "online (by Android, from the photo's position), and the Polish dictionary is downloaded once over Wi-Fi.");
+        CheckBox ai = check(col, "Find people, things and places in my photos", dev.photosync.app.analysis.AnalyzeWorker.on(this));
         ai.setOnCheckedChangeListener((btn, on) -> dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on));
         button(col, "Delete all face and search data", v -> new android.app.AlertDialog.Builder(this)
                 .setMessage("Delete everything PhotoSync found (faces, names, things)? Your photos are not touched.")
