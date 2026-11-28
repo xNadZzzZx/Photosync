@@ -32,9 +32,9 @@ public class SyncWorker extends Worker {
     public SyncWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
 
     // ------------------------------------------------------------------ settings
-    static SharedPreferences prefs(Context c) { return Prefs.get(c); }
+    public static SharedPreferences prefs(Context c) { return Prefs.get(c); }
 
-    static void schedule(Context c) {
+    public static void schedule(Context c) {
         boolean wifi = prefs(c).getBoolean("wifi_only", true);
         Constraints cons = new Constraints.Builder()
                 .setRequiredNetworkType(wifi ? NetworkType.UNMETERED : NetworkType.CONNECTED)
@@ -45,12 +45,12 @@ public class SyncWorker extends Worker {
         prefs(c).edit().putBoolean("enabled", true).apply();
     }
 
-    static void stop(Context c) {
+    public static void stop(Context c) {
         WorkManager.getInstance(c).cancelUniqueWork(PERIODIC);
         prefs(c).edit().putBoolean("enabled", false).apply();
     }
 
-    static void runNow(Context c, boolean dryRun) {
+    public static void runNow(Context c, boolean dryRun) {
         OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
                 .setInputData(new Data.Builder().putBoolean(KEY_DRY, dryRun).build())
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -58,7 +58,7 @@ public class SyncWorker extends Worker {
         WorkManager.getInstance(c).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, r);
     }
 
-    static void log(Context c, String line) {
+    public static void log(Context c, String line) {
         SharedPreferences p = prefs(c);
         String stamp = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
         List<String> lines = new ArrayList<>(Arrays.asList(p.getString("log", "").split("\n")));
@@ -67,7 +67,7 @@ public class SyncWorker extends Worker {
         p.edit().putString("log", String.join("\n", lines).trim()).apply();
     }
 
-    static void status(Context c, String s) { prefs(c).edit().putString("status", s).apply(); }
+    public static void status(Context c, String s) { prefs(c).edit().putString("status", s).apply(); }
 
     // ------------------------------------------------------------------ work
     @NonNull @Override public Result doWork() {
@@ -161,7 +161,7 @@ public class SyncWorker extends Worker {
         MediaScannerConnection.scanFile(c, paths, null, null);   // updates the Gallery
     }
 
-    static void ensureChannel(Context c) {
+    public static void ensureChannel(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Photo sync", NotificationManager.IMPORTANCE_LOW));
     }
