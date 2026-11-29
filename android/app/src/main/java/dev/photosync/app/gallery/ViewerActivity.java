@@ -39,6 +39,8 @@ public class ViewerActivity extends Activity {
     private TextView when, fav;
     private boolean chrome = true;
     private boolean locked;
+    private TextView cloud;
+    private String cloudInfo = "";
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -65,6 +67,10 @@ public class ViewerActivity extends Activity {
         top.addView(back);
         when = white(Ui.label(this, "", 15, Color.WHITE, true));
         top.addView(when, new LinearLayout.LayoutParams(0, -2, 1));
+        cloud = Ui.label(this, "", 13, Color.WHITE, true);
+        cloud.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4));
+        cloud.setOnClickListener(v -> Toast.makeText(this, cloudInfo, Toast.LENGTH_LONG).show());
+        top.addView(cloud);
         root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         bottom = new LinearLayout(this);
@@ -254,6 +260,13 @@ public class ViewerActivity extends Activity {
         boolean on = Library.isFav(this, current().file);
         fav.setText(on ? "♥" : "♡");
         fav.setTextColor(on ? 0xFFFF5A6E : Color.WHITE);
+        SyncStatus.State st = SyncStatus.of(this, current().file);
+        cloud.setVisibility(st == SyncStatus.State.NONE ? View.GONE : View.VISIBLE);
+        boolean done = st == SyncStatus.State.DONE;
+        cloud.setText(done ? "☁ ✓ Saved" : "☁ ↑ Waiting");
+        cloud.setBackground(Ui.pill(done ? Ui.SYNC_GREEN : 0x66FFFFFF, 999));
+        cloudInfo = done ? "Uploaded and saved on Google Drive / the NAS (every place you turned on)."
+                : "Not uploaded everywhere yet. It goes up at the next sync.";
     }
 
     private void removeCurrent() {

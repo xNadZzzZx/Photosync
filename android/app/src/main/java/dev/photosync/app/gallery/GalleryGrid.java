@@ -237,10 +237,11 @@ public class GalleryGrid {
             FrameLayout.LayoutParams ap = new FrameLayout.LayoutParams(as, as, Gravity.END | Gravity.TOP);
             ap.setMargins(0, Ui.dp(c, 5), Ui.dp(c, 5), 0);
             f.addView(album, ap);
-            synced = Ui.label(c, "", 11, Ui.WHITE, true);   // ☁ backed up / ↑ waiting
-            synced.setShadowLayer(4, 0, 1, Color.BLACK);
-            FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.BOTTOM);
-            sp.setMargins(Ui.dp(c, 6), 0, 0, Ui.dp(c, 4));
+            synced = Ui.label(c, "", 11, Ui.WHITE, true);   // green ✓ = saved in the cloud, grey ↑ = waiting
+            synced.setGravity(Gravity.CENTER);
+            int ss = Ui.dp(c, 18);
+            FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(ss, ss, Gravity.START | Gravity.BOTTOM);
+            sp.setMargins(Ui.dp(c, 5), 0, 0, Ui.dp(c, 5));
             f.addView(synced, sp);
             check = Ui.label(c, "", 13, Ui.WHITE, true);
             check.setGravity(Gravity.CENTER);
@@ -266,7 +267,7 @@ public class GalleryGrid {
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
             album.setVisibility(inCamera(m) ? View.GONE : View.VISIBLE);
             SyncStatus.State st = SyncStatus.of(c, m.file);
-            synced.setText(st == SyncStatus.State.DONE ? "☁✓" : st == SyncStatus.State.PENDING ? "↑" : "");
+            Ui.syncBadge(synced, st);
             boolean on = selected.contains(m.id);
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
             check.setText(on ? "✓" : "");

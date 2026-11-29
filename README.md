@@ -202,6 +202,10 @@ Faces and things are found on the phone or tablet; nothing is uploaded, and none
 or the PC. Only the photo's position is sent to Android's place-name service (to get "Rzeszów" from the numbers).
 **Sync and settings → Delete all face and search data** removes it all.
 
+### Backup icon
+
+A **green circle with ✓** in the bottom-left corner of a picture means it's uploaded and saved in the cloud (on every place you turned on: Google Drive and/or the NAS). A grey **↑** means it's waiting for the next sync. No icon means the picture isn't in a synced folder. The viewer shows the same as a green **☁ ✓ Saved** at the top; tap it for details.
+
 ### Clean up, Locked album, tags
 
 - **Clean up** (side menu) looks for exact copies, look-alike shots taken close together, blurry and very dark photos, videos over 100 MB and screenshots. Tap a card to review. In copies and look-alikes the best one in each row is kept and the rest are ticked; tap a picture to change, hold it to view it big. Nothing is deleted until you press the button, and deleted items go to the Recycle bin (30 days).

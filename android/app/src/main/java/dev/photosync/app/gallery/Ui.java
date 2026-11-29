@@ -90,4 +90,16 @@ public final class Ui {
     public static int placeholder(Context c) { return dark(c) ? 0xFF1E1E1E : 0xFFE9E9E9; }
 
     public static final int WHITE = Color.WHITE;
+
+    public static final int SYNC_GREEN = 0xFF22C55E;
+
+    /** Green circle with ✓ = uploaded and saved in the cloud; grey ↑ = not uploaded yet; hidden = not synced. */
+    public static void syncBadge(TextView t, SyncStatus.State st) {
+        if (st == SyncStatus.State.NONE) { t.setVisibility(View.GONE); return; }
+        t.setVisibility(View.VISIBLE);
+        boolean done = st == SyncStatus.State.DONE;
+        t.setText(done ? "✓" : "↑");
+        t.setTextColor(WHITE);
+        t.setBackground(pill(done ? SYNC_GREEN : 0x99000000, 999));
+    }
 }
