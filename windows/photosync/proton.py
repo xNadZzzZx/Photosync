@@ -8,6 +8,7 @@ Files are compared by MD5 like the NAS: from the local cache, from a shared list
 folder (.photosync-index.json, written after each sync), by checking Proton's SHA-1 against the
 file on this PC, or, as a last resort, by downloading it once. Deleted files go to Proton's trash.
 """
+from __future__ import annotations
 
 import hashlib
 import json

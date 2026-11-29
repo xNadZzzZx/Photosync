@@ -58,6 +58,21 @@ The PC can also keep a copy in **Proton Drive**, as a third target next to Googl
 
 From then on it syncs two-way like the others: photos from your phones reach Proton through the PC, and anything you put in that Proton folder comes down to the PC (and from there to the NAS / phones). Deleted photos go to Proton's trash. Notes: the phone app can't talk to Proton directly yet (Proton hasn't opened that to other apps); each step starts the Proton tool, so the first big upload is slow; if Proton asks you to sign in again, run Settings once more.
 
+## Proton Drive from the NAS itself (no PC, no Docker)
+
+**PhotoSync-NAS-x.y.z.pyz** keeps the NAS folder in two-way sync with Proton Drive, so it works even when the PC is off. It runs on DSM 7's built-in Python; no Docker, no SSH.
+
+1. Copy **PhotoSync-NAS-x.y.z.pyz** into your photo shared folder, next to the PhotoSync folder (e.g. `/photo/`), and rename it to **photosync-nas.pyz**.
+2. DSM → **Control Panel → Task Scheduler → Create → Scheduled Task → User-defined script**.
+   - General: name *PhotoSync Proton*, user: the same user the phones use (e.g. xPhotox) - then everything it creates has the right permissions.
+   - Schedule: daily, **every 15 minutes** (or hourly).
+   - Task Settings → Run command: `python3 /volume1/photo/photosync-nas.pyz /volume1/photo/PhotoSync` (adjust volume/share/folder).
+3. Select the task → **Run**. Within a minute a file **PhotoSync NAS - status.txt** appears next to the PhotoSync folder (open it with File Station or from the PC). It contains a **sign-in link**: open it on your phone or PC and sign in to Proton (Proton's own page). Done.
+
+From then on the status file shows the last result (e.g. *12 uploaded to Proton, 1 deleted on the NAS (in its Recycle Bin)*). Photos deleted on Proton go to the NAS Recycle Bin; photos deleted on the NAS go to Proton's trash. If very many would be deleted, it pauses and the status file tells you how to allow it (create an empty file *PhotoSync NAS - allow deletes.txt*).
+
+Notes: it downloads Proton's official tool for your NAS's processor by itself (and checks Proton's published checksum). DSM has no keychain, so the Proton session is kept in a file inside the hidden `.photosync-nas` folder of that share - anyone who can open that share could read it. Once this runs, turn **off** Proton Drive in the PC app, so only one place syncs with Proton. If `python3` is missing (older DSM), install **Python 3.9** from Package Center.
+
 ## Adding a new device
 
 When a phone or PC syncs for the first time and still has photos you already deleted on your other devices (they're in the NAS Recycle Bin), those go to the new device's Recycle bin instead of being uploaded again. Every device notes what it deletes in the shared list on the NAS (kept 180 days); only photos that match a deleted one exactly (same MD5) and don't exist anywhere else on the NAS are affected. Everything else on the new device is uploaded as usual. If there are very many, the mass-delete safety check pauses first and asks you to confirm.

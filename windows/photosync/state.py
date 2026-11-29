@@ -7,6 +7,7 @@
 - rcache_<target>: MD5 of files on a target that has no stored checksums
   (the NAS), by (size, mtime), so the NAS only computes each MD5 once.
 """
+from __future__ import annotations
 import re
 import sqlite3
 

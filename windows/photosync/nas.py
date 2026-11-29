@@ -9,6 +9,7 @@ Recycle Bin when that is turned on in DSM.
 The NAS keeps no checksums, so the MD5 of a NAS file is computed by the NAS
 itself (a File Station MD5 task, no download) and cached by size + mtime.
 """
+from __future__ import annotations
 import hashlib
 import json
 import os

@@ -5,6 +5,7 @@ approve, and Google redirects back to a temporary server on 127.0.0.1.
 Drive already stores a sha256Checksum (and md5Checksum) for every uploaded
 file, so the remote side never has to be downloaded just to compare it.
 """
+from __future__ import annotations
 import base64
 import hashlib
 import http.server

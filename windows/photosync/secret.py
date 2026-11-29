@@ -1,6 +1,7 @@
 """Store the NAS password encrypted with Windows DPAPI: only your Windows
 account on this PC can decrypt it. (On other systems, for tests, it is only
 base64-encoded.)"""
+from __future__ import annotations
 import base64
 import sys
 

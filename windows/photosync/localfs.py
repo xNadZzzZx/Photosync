@@ -1,4 +1,5 @@
 """Local folder: scanning with SHA-256 (+ MD5 for the fallback), and file operations used by the engine."""
+from __future__ import annotations
 import hashlib
 import os
 import shutil
@@ -7,7 +8,7 @@ import time
 
 from .engine import Entry, same_content
 
-SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", ".nomedia"}
+SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", ".nomedia", "@eadir", "#recycle", "#snapshot"}  # + Synology's own
 TEMP_SUFFIX = ".photosync-part"
 
 

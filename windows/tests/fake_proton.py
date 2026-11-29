@@ -54,6 +54,9 @@ def main(argv):
         else:
             args.append(a)
         i += 1
+    if args[:1] == ["version"]:
+        print("proton-drive fake 0.0")
+        return
     if args[:1] != ["filesystem"]:
         fail("unknown command")
     cmd, rest = args[1], args[2:]

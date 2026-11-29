@@ -72,6 +72,46 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           files: PhotoSync-*.exe
 
+  nas:
+    # PhotoSync NAS (Synology, Proton Drive): one .pyz file, run by DSM's own Python 3.8 - so test with 3.8
+    needs: prepare-release
+    if: always() && needs.prepare-release.result != 'failure'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.8'
+      - name: Test on Python 3.8 (as on DSM 7)
+        working-directory: windows
+        run: |
+          python tests/test_sync.py
+          python tests/test_proton.py
+      - name: Build PhotoSync-NAS-x.y.z.pyz
+        working-directory: windows
+        run: |
+          V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
+          echo "VERSION = \"$V\"" > photosync/version.py
+          mkdir -p /tmp/stage && cp -r photosync /tmp/stage/ && cp nas_main.py /tmp/stage/__main__.py
+          find /tmp/stage -name __pycache__ -prune -exec rm -rf {} +
+          python -m zipapp /tmp/stage -o "../PhotoSync-NAS-$V.pyz"
+      - name: Try it like a Synology would (simulated Proton tool)
+        run: |
+          set -e
+          T=$(mktemp -d); mkdir -p "$T/vol/photo/PhotoSync/Camera" "$T/vol/photo/.photosync-nas"
+          echo hello > "$T/vol/photo/PhotoSync/Camera/a.jpg"
+          printf '#!/bin/sh\nexec python %s "$@"\n' "$PWD/windows/tests/fake_proton.py" > "$T/vol/photo/.photosync-nas/proton-drive"
+          chmod +x "$T/vol/photo/.photosync-nas/proton-drive"
+          export FAKE_PROTON_DIR="$T/cloud"
+          python PhotoSync-NAS-*.pyz "$T/vol/photo/PhotoSync"
+          test -f "$T/cloud/my-files/PhotoSync/Camera/a.jpg"
+          grep -q "OK - last sync" "$T/vol/photo/PhotoSync NAS - status.txt"
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name != 'pull_request'
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: PhotoSync-NAS-*.pyz
+
   android:
     needs: prepare-release
     if: always() && needs.prepare-release.result != 'failure'
