@@ -20,8 +20,11 @@ public class SqliteState extends SQLiteOpenHelper implements Sync.StateStore, Na
     private final SQLiteDatabase db;
     private final String t, rc;
 
-    public SqliteState(Context ctx, String target) {
-        super(ctx, "photosync-v3.db", null, 1);
+    public SqliteState(Context ctx, String target) { this(ctx, target, "photosync-v3.db"); }
+
+    /** dbName: FoneSync keeps its own file (its own fingerprint cache, separate from the photos). */
+    public SqliteState(Context ctx, String target, String dbName) {
+        super(ctx, dbName, null, 1);
         if (!target.matches("[a-z0-9_]+")) throw new IllegalArgumentException(target);
         t = "synced_" + target;
         rc = "rcache_" + target;

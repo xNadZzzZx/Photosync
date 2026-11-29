@@ -24,7 +24,8 @@ def hash_file(path: str):
 
 def skipped(name: str) -> bool:
     n = name.lower()
-    return n.startswith(".") or n in SKIP_NAMES or n.endswith(TEMP_SUFFIX) or n.endswith(".tmp")
+    return n.startswith(".") or n in SKIP_NAMES or n.endswith(TEMP_SUFFIX) or n.endswith(".tmp") \
+        or n.endswith(".crdownload") or n.endswith(".partial")
 
 
 class LocalFS:

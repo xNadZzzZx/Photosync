@@ -34,6 +34,7 @@ public class LocalFolder implements Sync.Local {
     public static boolean skipped(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.startsWith(".") || n.endsWith(TEMP_SUFFIX) || n.endsWith(".tmp")
+                || n.endsWith(".crdownload") || n.endsWith(".partial")          // downloads still in progress
                 || n.equals("thumbs.db") || n.equals("desktop.ini");
     }
 

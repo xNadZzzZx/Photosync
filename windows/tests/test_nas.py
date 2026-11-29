@@ -196,6 +196,19 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.files("phone"), {"DCIM/keep.jpg", "DCIM/new.jpg"})
         self.assertEqual(self.sync("phone"), {})
 
+    def test_fonesync_any_files_separate_folder(self):
+        """FoneSync: documents in their own NAS shared folder, separate from the photos."""
+        root, st = self.dev("tabfiles")
+        for name, data in (("Download/bill.pdf", b"%PDF-1.4 bill"), ("Documents/notes.txt", b"hello")):
+            self.write("tabfiles", name, data)
+        r = self.nas(st.target("nasfiles"), folder="/FoneSync")
+        self.assertEqual(self.sync("tabfiles", "nasfiles", remote=r), {"upload": 2})
+        self.assertIn("/FoneSync/Download/bill.pdf", F.FILES)
+        self.assertNotIn("/photo/PhotoSync/Download/bill.pdf", F.FILES)
+        r2 = self.nas(self.dev("pcfiles")[1].target("nasfiles"), folder="/FoneSync")
+        self.assertEqual(self.sync("pcfiles", "nasfiles", remote=r2), {"download": 2})
+        self.assertEqual(self.files("pcfiles"), {"Download/bill.pdf", "Documents/notes.txt"})
+
     def test_new_device_uses_shared_list(self):
         """A new device takes the MD5s from the list the others wrote: no NAS MD5 tasks at all."""
         for i in range(5):

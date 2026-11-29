@@ -161,6 +161,18 @@ public class SyncWorker extends Worker {
                 String sp = space(c, roots);              // online-only photos: free up space / bring back
                 if (!sp.isEmpty()) results.add(sp);
             }
+            if (Prefs.filesOn(c) && !Prefs.nasUser(c).isEmpty()) {     // FoneSync: documents etc. with the NAS
+                LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
+                for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
+                    Map.Entry<String, File> r = it.next();
+                    if (!r.getValue().isDirectory()) { log(c, "FoneSync: skipping " + r.getKey() + " (folder not found)"); it.remove(); }
+                }
+                if (!fr.isEmpty()) {
+                    anyTarget = true;
+                    results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
+                    purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
+                }
+            }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
             status(c, anyTarget ? (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
                     : "Nothing to sync with - turn on Google Drive or the NAS");
@@ -173,15 +185,16 @@ public class SyncWorker extends Worker {
 
     /** Syncs every folder with one target; returns a one-line result. Errors never stop the other target. */
     private String syncTarget(Context c, String name, String label, Map<String, File> roots, boolean dry) {
-        SqliteState state = new SqliteState(c, name);
+        boolean files = name.equals("nasfiles");                 // FoneSync: any folders, any files
+        SqliteState state = files ? new SqliteState(c, name, "fonesync.db") : new SqliteState(c, name);
         NasClient nas = null;
         try {
-            LocalFolder real = new LocalFolder(roots, Prefs.trash(), state, files -> scanMedia(c, files));
-            Offload.Local local = new Offload.Local(real, Offload.get(c));
+            LocalFolder real = new LocalFolder(roots, files ? Prefs.filesTrash() : Prefs.trash(), state, fs -> scanMedia(c, fs));
+            Offload.Local local = new Offload.Local(real, Offload.get(c), !files);
             Sync.Remote remote;
             progress(c, label + ": looking at the files…", 0, 0);
-            if (name.equals("nas")) {
-                remote = nas = Prefs.nas(c, state, null).connect();
+            if (name.startsWith("nas")) {
+                remote = nas = (files ? Prefs.nas(c, state, null, Prefs.filesNasFolder(c)) : Prefs.nas(c, state, null)).connect();
                 nas.listProgress = (d, t) -> progress(c, label + ": checking files already there, " + d + " of " + t, d, t);
                 String did = nas.deviceId();
                 if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
@@ -287,7 +300,7 @@ public class SyncWorker extends Worker {
     private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local, Sync.Remote remote,
                                 NasClient nas, Map<String, Sync.Entry> R, SqliteState state, String name) {
         int days = Offload.keepDays(c);
-        if (days == -1) return 0;
+        if (days == -1 || name.equals("nasfiles")) return 0;
         long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
         List<Sync.Action> pick = new ArrayList<>();
         for (Sync.Action a : actions) {
@@ -332,6 +345,21 @@ public class SyncWorker extends Worker {
         }
         state.commit();
         return done;
+    }
+
+    /** FoneSync's own recycle bin (FoneSync-Trash on the phone): emptied after the Recycle bin's keep time. */
+    private static void purgeTrash(File dir, int days) {
+        if (days <= 0 || !dir.isDirectory()) return;
+        long limit = System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        File[] dates = dir.listFiles();
+        if (dates == null) return;
+        for (File d : dates) if (d.lastModified() < limit) deleteTree(d);
+    }
+
+    private static void deleteTree(File f) {
+        File[] k = f.listFiles();
+        if (k != null) for (File x : k) deleteTree(x);
+        f.delete();
     }
 
     private final Map<String, Sync.Remote> okRemotes = new LinkedHashMap<>();

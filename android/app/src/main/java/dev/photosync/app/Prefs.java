@@ -90,7 +90,37 @@ public final class Prefs {
     public static String nasDevice(Context c) { return get(c).getString("nas_did", ""); }
 
     public static NasClient nas(Context c, NasClient.Md5Cache cache, String otp) throws NasClient.NasException {
-        NasClient.DEVICE_NAME = android.os.Build.MODEL.replace(' ', '-');
-        return new NasClient(nasQc(c), nasLan(c), nasUser(c), nasPassword(c), nasFolder(c), cache, nasDevice(c), otp);
+        return nas(c, cache, otp, nasFolder(c));
     }
+
+    public static NasClient nas(Context c, NasClient.Md5Cache cache, String otp, String folder) throws NasClient.NasException {
+        NasClient.DEVICE_NAME = android.os.Build.MODEL.replace(' ', '-');
+        return new NasClient(nasQc(c), nasLan(c), nasUser(c), nasPassword(c), folder, cache, nasDevice(c), otp);
+    }
+
+    // ------------------------------------------------------------------ FoneSync: any folders, any files
+    /** Folders synced with the NAS's FoneSync folder (documents, downloads... anything). Empty by default. */
+    public static LinkedHashMap<String, File> fileFolders(Context c) {
+        LinkedHashMap<String, File> m = new LinkedHashMap<>();
+        for (String line : get(c).getString("file_folders", "").split("\n")) {
+            int i = line.indexOf('\t');
+            if (i > 0) m.put(line.substring(0, i), new File(line.substring(i + 1)));
+        }
+        return m;
+    }
+
+    public static void setFileFolders(Context c, Map<String, File> m) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, File> e : m.entrySet()) sb.append(e.getKey()).append('\t').append(e.getValue().getPath()).append('\n');
+        get(c).edit().putString("file_folders", sb.toString()).apply();
+    }
+
+    public static boolean filesOn(Context c) { return get(c).getBoolean("files_on", false); }
+
+    public static String filesNasFolder(Context c) {
+        String f = get(c).getString("files_nas_folder", "/FoneSync").trim();
+        return f.isEmpty() ? "/FoneSync" : "/" + f.replaceAll("^/+|/+$", "");
+    }
+
+    public static File filesTrash() { return new File(storage(), "FoneSync-Trash"); }
 }

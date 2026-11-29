@@ -224,11 +224,17 @@ public final class Offload extends SQLiteOpenHelper {
         private final Offload off;
         private final Map<String, Sync.Entry> cloud = new HashMap<>();
 
-        public Local(LocalFolder real, Offload off) { this.real = real; this.off = off; }
+        private final boolean enabled;
+
+        public Local(LocalFolder real, Offload off) { this(real, off, true); }
+
+        /** enabled = false: just the real folder (FoneSync has no online-only files). */
+        public Local(LocalFolder real, Offload off, boolean enabled) { this.real = real; this.off = off; this.enabled = enabled; }
 
         @Override public Map<String, Sync.Entry> scan() throws IOException {
             Map<String, Sync.Entry> m = real.scan();
             cloud.clear();
+            if (!enabled) return m;
             for (Row r : off.all()) {
                 if (!real.covers(r.path)) continue;
                 if (m.containsKey(r.path)) { off.remove(r.path); continue; }   // the file is back

@@ -18,12 +18,16 @@ import android.widget.*;
 
 import java.io.File;
 import dev.photosync.app.gallery.Ui;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Sync settings: file access, Google Drive, Synology NAS, folders, controls and the log. */
 public class SyncSettingsActivity extends Activity {
-    private static final int PICK_FOLDER = 4712;
+    private static final int PICK_FOLDER = 4712, PICK_FILE_FOLDER = 4713;
+    private LinearLayout fileFolderList;
+    private EditText filesNas;
     private TextView status, log, access, nasResult;
     private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder, nasName;
     private CompoundButton mobile, roaming, google, nasOn;
@@ -82,6 +86,28 @@ public class SyncSettingsActivity extends Activity {
         folderList.setOrientation(LinearLayout.VERTICAL);
         c.addView(folderList);
         c.addView(Ui.button(this, "+ Add folder", false, v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER)), wrap());
+
+        // ---- FoneSync: any folders, any files, with the NAS
+        c = section(col, "📄", "FoneSync - folders with any files", () -> {
+            if (!Prefs.filesOn(this)) return "Off";
+            LinkedHashMap<String, File> f = Prefs.fileFolders(this);
+            return f.isEmpty() ? "On · no folders yet" : "On · " + String.join(", ", f.keySet()) + " ↔ " + Prefs.filesNasFolder(this);
+        });
+        small(c, "Keeps whole folders (Download, Documents... any files, not just photos) the same on this phone, "
+                + "your NAS and the PC, checked by fingerprint like the photos. On the NAS each folder goes into the "
+                + "FoneSync shared folder, e.g. FoneSync/Download. Uses the NAS settings below; make the shared folder "
+                + "in DSM first and give your NAS user read/write.");
+        CompoundButton filesOnSw = toggle(c, "Sync these folders with the NAS", Prefs.filesOn(this));
+        filesOnSw.setOnCheckedChangeListener((btn, on) -> {
+            prefs.edit().putBoolean("files_on", on).apply();
+            refreshSummaries();
+            if (on && !Prefs.fileFolders(this).isEmpty()) SyncWorker.runNow(this, false);
+        });
+        filesNas = field(c, "NAS shared folder", Prefs.filesNasFolder(this), false);
+        fileFolderList = new LinearLayout(this);
+        fileFolderList.setOrientation(LinearLayout.VERTICAL);
+        c.addView(fileFolderList);
+        c.addView(Ui.button(this, "+ Add folder", false, v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FILE_FOLDER)), wrap());
 
         // ---- Google Drive
         c = section(col, "☁", "Google Drive", () -> !Prefs.googleOn(this) ? "Off"
@@ -217,6 +243,7 @@ public class SyncSettingsActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         SyncWorker.ensureChannel(this);
         renderFolders();
+        renderFileFolders();
     }
 
     @Override protected void onResume() {
@@ -236,9 +263,65 @@ public class SyncSettingsActivity extends Activity {
         if (req == Auth.REQUEST_CODE)
             signedIn(res == RESULT_OK && Auth.handleResult(this, data), res == RESULT_OK ? "Signed in to Google Drive" : "Sign-in cancelled");
         if (req == PICK_FOLDER && res == RESULT_OK && data != null) addFolder(data.getData());
+        if (req == PICK_FILE_FOLDER && res == RESULT_OK && data != null) addFileFolder(data.getData());
     }
 
     // ------------------------------------------------------------------ folders
+    private static File treeDir(Uri tree) {
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        int i = id.indexOf(':');
+        String vol = id.substring(0, i), rel = id.substring(i + 1);
+        if (rel.isEmpty() && vol.equals("primary")) return null;
+        return vol.equals("primary") ? new File(Prefs.storage(), rel) : new File("/storage/" + vol, rel);
+    }
+
+    private boolean overlaps(File dir) {
+        List<File> all = new ArrayList<>(Prefs.folders(this).values());
+        all.addAll(Prefs.fileFolders(this).values());
+        for (File f : all) {
+            String a = f.getPath() + "/", b = dir.getPath() + "/";
+            if (a.startsWith(b) || b.startsWith(a)) return true;
+        }
+        return false;
+    }
+
+    private void addFileFolder(Uri tree) {
+        File dir = treeDir(tree);
+        if (dir == null) { toast("Pick a folder, not the whole phone"); return; }
+        if (overlaps(dir)) { toast("That folder is already synced (photos or FoneSync), or inside one that is"); return; }
+        LinkedHashMap<String, File> m = Prefs.fileFolders(this);
+        m.put(Prefs.nameFor(m, dir), dir);
+        Prefs.setFileFolders(this, m);
+        renderFileFolders();
+        refreshSummaries();
+        if (Prefs.filesOn(this)) SyncWorker.runNow(this, false);
+    }
+
+    private void renderFileFolders() {
+        fileFolderList.removeAllViews();
+        LinkedHashMap<String, File> m = Prefs.fileFolders(this);
+        for (Map.Entry<String, File> e : m.entrySet()) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+            LinearLayout t = new LinearLayout(this);
+            t.setOrientation(LinearLayout.VERTICAL);
+            t.addView(Ui.label(this, e.getKey() + "  ↔  " + Prefs.filesNasFolder(this) + "/" + e.getKey(), 15, Ui.text(this), true));
+            t.addView(Ui.label(this, e.getValue().getPath().replace(Prefs.storage().getPath(), "Phone"), 12, Ui.sub(this), false));
+            row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            TextView rm = Ui.button(this, "Remove", false, null);
+            rm.setOnClickListener(v -> {
+                m.remove(e.getKey());
+                Prefs.setFileFolders(this, m);
+                renderFileFolders();
+                refreshSummaries();
+                toast("Removed from FoneSync. Files stay where they are, on the phone and on the NAS.");
+            });
+            row.addView(rm);
+            fileFolderList.addView(row);
+        }
+    }
+
     private void addFolder(Uri tree) {
         String id = DocumentsContract.getTreeDocumentId(tree);      // "primary:Download/Images" or "1234-5678:DCIM"
         int i = id.indexOf(':');
@@ -246,10 +329,7 @@ public class SyncSettingsActivity extends Activity {
         File dir = vol.equals("primary") ? new File(Prefs.storage(), rel) : new File("/storage/" + vol, rel);
         if (rel.isEmpty() && vol.equals("primary")) { toast("Pick a folder, not the whole phone"); return; }
         LinkedHashMap<String, File> m = Prefs.folders(this);
-        for (File f : m.values()) {
-            String a = f.getPath() + "/", b = dir.getPath() + "/";
-            if (a.startsWith(b) || b.startsWith(a)) { toast("That folder is already synced (or inside one that is)"); return; }
-        }
+        if (overlaps(dir)) { toast("That folder is already synced (photos or FoneSync), or inside one that is"); return; }
         m.put(Prefs.nameFor(m, dir), dir);
         Prefs.setFolders(this, m);
         renderFolders();
@@ -330,6 +410,7 @@ public class SyncSettingsActivity extends Activity {
                 .putBoolean("nas_enabled", nasOn.isChecked())
                 .putString("nas_qc", nasQc.getText().toString().trim())
                 .putString("nas_name", nasName.getText().toString().trim())
+                .putString("files_nas_folder", filesNas.getText().toString().trim())
                 .putString("nas_lan", nasLan.getText().toString().trim())
                 .putString("nas_user", nasUser.getText().toString().trim())
                 .putString("nas_folder", "/" + nasFolder.getText().toString().trim().replaceAll("^/+|/+$", ""))

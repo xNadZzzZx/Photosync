@@ -49,6 +49,16 @@ recognised by size and date from a cache.
 
 After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. And a device with nothing on it doesn't need fingerprints at all: files new to it are downloaded straight away and their fingerprint is worked out while downloading. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
 
+## FoneSync: any folders, any files
+
+Besides photos, PhotoSync can keep **whole folders of any files** (Download, Documents, ESign, …) the same on the phone, the NAS and the PC, checked by fingerprint (SHA-256 / MD5) exactly like the photos, two-way, with the same safety nets (Recycle bins, shared file list, deleted-file notes, mass-delete pause).
+
+1. In DSM create a shared folder **FoneSync** and give your NAS user (e.g. xPhotox) read/write.
+2. Phone: Sync and settings → **FoneSync** → turn it on → **+ Add folder** for each folder (e.g. Download, Documents). Each appears on the NAS as *FoneSync/Download*, *FoneSync/Documents*. It uses the NAS settings of the NAS card.
+3. PC (optional): Settings → answer yes to FoneSync, pick a PC folder (default *FoneSync* in your user folder). The phone folders appear inside it.
+
+It's NAS only (not Google Drive / Proton) and keeps its own sync history, separate from the photos. Files deleted on the phone go to *FoneSync-Trash* on the phone (emptied after the Recycle bin's keep time), on the NAS to the FoneSync Recycle Bin, on the PC to PhotoSync's FoneSync trash. Downloads still in progress (.crdownload, .partial, .tmp) are skipped. A folder can't be in both the photo sync and FoneSync.
+
 ## Proton Drive (PC only)
 
 The PC can also keep a copy in **Proton Drive**, as a third target next to Google Drive and the NAS. It uses Proton's official command-line tool:
