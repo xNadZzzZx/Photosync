@@ -179,6 +179,7 @@ def execute(actions: list[Action], local, remote, state, device: str,
         r = remote.entry(path)
         tmp = local.temp_path(path)
         remote.download(r, tmp)
+        r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
         e = local.finish_download(tmp, path, r)
         state.set(path, e.hash, e.md5)
 

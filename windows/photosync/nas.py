@@ -360,8 +360,9 @@ class Nas:
                 md5s[x] = m
         if idx is not None and self.state:
             self.state.commit()
-        todo = [x for x in found if x not in md5s]
-        if todo or not Nas._wrote_index:
+        known = self.known
+        todo = [x for x in found if x not in md5s and (known is None or x[0] in known)]
+        if todo or len(md5s) < len(found) or not Nas._wrote_index:
             self._index_changed = True
         if todo:
             for x in todo:                      # one at a time: parallel MD5 tasks make DSM lose some (599)
@@ -374,7 +375,10 @@ class Nas:
         self.entries = {}
         for x in found:
             rel, size, mtime = x
-            self.entries[rel] = Entry("md5:" + md5s[x], size, float(mtime), self._abs(rel), md5=md5s[x])
+            if x in md5s:
+                self.entries[rel] = Entry("md5:" + md5s[x], size, float(mtime), self._abs(rel), md5=md5s[x])
+            else:   # new to this device: no need to ask the NAS; the fingerprint is worked out while downloading
+                self.entries[rel] = Entry(f"pending:{size}:{mtime}:{rel}", size, float(mtime), self._abs(rel))
         return dict(self.entries)
 
     def entry(self, rel):
@@ -432,6 +436,7 @@ class Nas:
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
 
     # ------------------------------------------------------------------ shared fingerprint list
+    known = None        # paths this device has or synced before: only those need a fingerprint before planning
     INDEX = ".photosync-index.json"
     _index_changed = False
     _wrote_index = False
@@ -471,12 +476,24 @@ class Nas:
             if "json" in (r.headers.get("Content-Type") or ""):
                 res = json.load(r)
                 raise NasError(f"Download from NAS failed ({res.get('error', {}).get('code')})")
+            h = hashlib.md5()
             with open(tmp_path, "wb") as out:
                 while True:
                     chunk = r.read(1024 * 1024)
                     if not chunk:
                         break
+                    h.update(chunk)
                     out.write(chunk)
+        if entry.md5 is None:                   # fingerprint learned while downloading: remember it
+            if os.path.getsize(tmp_path) != entry.size:
+                raise NasError("Download from NAS incomplete")
+            md5 = h.hexdigest()
+            rel = entry.id[len(self.folder) + 1:]
+            if self.state:
+                self.state.cache_remote_md5(rel, entry.size, int(entry.mtime), md5)
+                self.state.commit()
+            self.entries[rel] = Entry("md5:" + md5, entry.size, entry.mtime, entry.id, md5=md5)
+            self._index_changed = True
 
     def trash(self, rel):
         e = self.entries.pop(rel)

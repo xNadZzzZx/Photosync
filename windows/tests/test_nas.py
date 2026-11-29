@@ -54,7 +54,10 @@ class NasTests(unittest.TestCase):
         ts = st.target(target)
         lf = LocalFS(root, st)
         r = remote or self.nas(ts)
-        counts = execute(plan(lf.scan(), r.list_all(), ts.all(), ts.md5s()), lf, r, ts, name, "x", lambda m: None)
+        L, S = lf.scan(), ts.all()
+        if hasattr(r, "known"):
+            r.known = set(L) | set(S)          # as the app does: only files we have or had need a fingerprint
+        counts = execute(plan(L, r.list_all(), S, ts.md5s()), lf, r, ts, name, "x", lambda m: None)
         if hasattr(r, "logout"):
             r.logout()
         counts.pop("record", None)
@@ -147,15 +150,32 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("tab").get("upload"), 2)
         self.assertEqual(F.CFG["md5_tasks"], 0)           # uploads are confirmed by size, no NAS MD5 needed
         F.FILES.pop("/photo/PhotoSync/.photosync-index.json")   # no shared list: the slow way
+        self.write("pc", "DCIM/a.jpg", b"A" * 1000)          # files already here must be compared first
+        self.write("pc", "DCIM/b.jpg", b"B" * 1000)
         F.CFG["MD5_599"] = 1                                # one hiccup: retry gets it
-        self.assertEqual(self.sync("pc"), {"download": 2})
+        self.assertEqual(self.sync("pc"), {})               # same files: nothing to move
         self.assertGreater(F.CFG["stops"], 0)               # finished tasks are tidied away
         F.FILES.pop("/photo/PhotoSync/.photosync-index.json", None)
         F.CFG["MD5_599"] = 10**6                            # NAS never answers: files are read instead
+        self.write("phone", "DCIM/a.jpg", b"A" * 1000)
         self.write("phone", "DCIM/c.jpg", b"C" * 500)
-        self.assertEqual(self.sync("phone"), {"download": 2, "upload": 1})
+        self.assertEqual(self.sync("phone"), {"download": 1, "upload": 1})
         F.CFG["MD5_599"] = 0
         self.assertEqual(self.sync("tab"), {"download": 1})
+
+    def test_empty_device_downloads_without_md5(self):
+        """A device with nothing on it downloads straight away; fingerprints are learned while downloading."""
+        for i in range(4):
+            self.write("tab", f"DCIM/{i}.jpg", bytes([i + 1]) * 400)
+        self.sync("tab")
+        F.FILES.pop("/photo/PhotoSync/.photosync-index.json")
+        F.CFG["md5_tasks"] = 0
+        self.assertEqual(self.sync("phone"), {"download": 4})
+        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.assertEqual(self.sync("phone"), {})          # remembered: nothing asked, nothing to do
+        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.write("phone", "DCIM/0.jpg", b"changed" * 50)  # an edit still goes up
+        self.assertEqual(self.sync("phone"), {"upload": 1})
 
     def test_new_device_uses_shared_list(self):
         """A new device takes the MD5s from the list the others wrote: no NAS MD5 tasks at all."""

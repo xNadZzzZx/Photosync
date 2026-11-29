@@ -189,6 +189,11 @@ public class SyncWorker extends Worker {
                 remote = new DriveClient(Auth.background(c), Prefs.driveFolder(c));
             }
             Map<String, Sync.Entry> L = local.scan();
+            if (nas != null) {                          // only files we have or had need a fingerprint first
+                Set<String> known = new HashSet<>(L.keySet());
+                known.addAll(state.all().keySet());
+                nas.known = known;
+            }
             Map<String, Sync.Entry> R = Sync.within(remote.listAll(), real::covers);   // other PC folders are left alone
             Map<String, String> S = Sync.within(state.all(), real::covers);
             List<Sync.Action> actions = new ArrayList<>();
@@ -295,6 +300,10 @@ public class SyncWorker extends Worker {
             Sync.Action a = pick.get(i);
             progress(c, label + ": adding online-only photos, " + (i + 1) + " of " + pick.size(), i + 1, pick.size());
             Sync.Entry r = R.get(a.path);
+            if (r.md5 == null && nas != null) {             // not known yet: ask (or read) it now
+                try { String m = nas.md5Of(r.id); r = new Sync.Entry("md5:" + m, r.size, r.mtimeMs, r.id, m); }
+                catch (IOException e) { log(c, label + ": " + a.path + ": " + e.getMessage()); continue; }
+            }
             String ext = MediaRepo.ext(a.path);
             boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
                     || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");

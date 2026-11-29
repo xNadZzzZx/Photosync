@@ -261,7 +261,10 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False):
                     local = LocalFS(cfg["local_folder"], db, os.path.join(APP_DIR, "trash"))
                     remote = make(ts)
                     t0 = time.time()
-                    L, R, S = local.scan(), remote.list_all(), ts.all()
+                    L, S = local.scan(), ts.all()
+                    if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
+                        remote.known = set(L) | set(S)
+                    R = remote.list_all()
                     actions = plan(L, R, S, ts.md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
                     if dry_run:

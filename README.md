@@ -47,7 +47,7 @@ recognised by size and date from a cache.
 
 ## Speed: the shared file list
 
-After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
+After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. And a device with nothing on it doesn't need fingerprints at all: files new to it are downloaded straight away and their fingerprint is worked out while downloading. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
 
 ## Safety nets
 

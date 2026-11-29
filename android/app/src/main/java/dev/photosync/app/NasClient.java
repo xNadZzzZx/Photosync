@@ -468,7 +468,12 @@ public class NasClient implements Sync.Remote {
             }
             if (m != null) md5s.put(rel, m); else todo.add(x);
         }
-        if (!todo.isEmpty() || !wroteIndex) indexChanged = true;     // keep the shared list complete
+        if (known != null) {                         // new to this device: no need to ask, learned while downloading
+            List<Object[]> need = new ArrayList<>();
+            for (Object[] x : todo) if (known.contains((String) x[0])) need.add(x);
+            todo = need;
+        }
+        if (md5s.size() < found.size() || !wroteIndex) indexChanged = true;     // keep the shared list complete
         int checked = 0;
         for (Object[] x : todo) {                    // one at a time: parallel MD5 tasks make DSM lose some (599)
             if (listProgress != null) listProgress.at(checked++, todo.size());
@@ -479,7 +484,8 @@ public class NasClient implements Sync.Remote {
         entries.clear();
         for (Object[] x : found) {
             String rel = (String) x[0], m = md5s.get(rel);
-            entries.put(rel, new Sync.Entry("md5:" + m, (Long) x[1], (Long) x[2] * 1000, abs(rel), m));
+            entries.put(rel, m != null ? new Sync.Entry("md5:" + m, (Long) x[1], (Long) x[2] * 1000, abs(rel), m)
+                    : new Sync.Entry("pending:" + x[1] + ":" + x[2] + ":" + rel, (Long) x[1], (Long) x[2] * 1000, abs(rel), null));
         }
         return new HashMap<>(entries);
     }
@@ -547,6 +553,8 @@ public class NasClient implements Sync.Remote {
      */
     static final String INDEX = ".photosync-index.json";
     private boolean indexChanged;
+    /** Paths this device has or synced before: only those need a fingerprint before planning (null = all). */
+    public Set<String> known;
     private static boolean wroteIndex;      // written at least once since the app started
 
     private Map<String, String[]> loadIndex() {
@@ -594,9 +602,21 @@ public class NasClient implements Sync.Remote {
         try {
             String ct = h.getContentType();
             if (ct != null && ct.contains("json")) throw new NasException("Download from NAS failed", 0);
+            java.security.MessageDigest md;
+            try { md = java.security.MessageDigest.getInstance("MD5"); }
+            catch (java.security.NoSuchAlgorithmException x) { throw new IOException(x); }
             try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
                 byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                for (int n; (n = in.read(buf)) > 0; ) { md.update(buf, 0, n); out.write(buf, 0, n); }
+            }
+            if (e.md5 == null) {                     // fingerprint learned while downloading: remember it
+                if (dest.length() != e.size) throw new NasException("Download from NAS incomplete", 0);
+                StringBuilder sb = new StringBuilder();
+                for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+                String md5 = sb.toString(), rel = e.id.substring(folder.length() + 1);
+                if (cache != null) cache.cacheRemoteMd5(rel, e.size, e.mtimeMs / 1000, md5);
+                entries.put(rel, new Sync.Entry("md5:" + md5, e.size, e.mtimeMs, e.id, md5));
+                indexChanged = true;
             }
         } finally { h.disconnect(); }
     }
