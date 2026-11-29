@@ -36,6 +36,9 @@ public final class MediaRepo {
         public final int width, height;
         public final boolean video;
         public final long duration;
+        /** Set for online-only photos (on the NAS / Google Drive, not on this device): the kept preview. */
+        public File preview;
+        public boolean cloud() { return preview != null; }
         Media(long id, Uri uri, boolean indexed, File file, String name, long date, long size,
               int w, int h, boolean video, long duration) {
             this.id = id; this.uri = uri; this.indexed = indexed; this.file = file; this.name = name;
@@ -72,11 +75,29 @@ public final class MediaRepo {
             if (root.equals(Locked.dir())) continue;              // shown only in the Locked album
             walk(root, false, index, out, toIndex);
         }
+        addCloud(c, out);
         synchronized (ASKED) { toIndex.removeAll(ASKED); ASKED.addAll(toIndex); }
         if (!toIndex.isEmpty())     // tell Android about files it has missed (once each); the gallery refreshes when it's done
             MediaScannerConnection.scanFile(c, toIndex.toArray(new String[0]), null, null);
         out.sort((a, b) -> Long.compare(b.date, a.date));
         return out;
+    }
+
+    /** Online-only photos appear where they were, shown from their preview. */
+    private static void addCloud(Context c, List<Media> out) {
+        Map<String, File> roots = Prefs.folders(c);
+        dev.photosync.app.Offload off = dev.photosync.app.Offload.get(c);
+        for (dev.photosync.app.Offload.Row r : off.all()) {
+            int i = r.path.indexOf('/');
+            if (i <= 0 || !roots.containsKey(r.path.substring(0, i)) || r.path.startsWith(Locked.KEY + "/")) continue;
+            File f = new File(roots.get(r.path.substring(0, i)), r.path.substring(i + 1));
+            if (f.exists()) continue;
+            File pv = off.preview(r.hash);
+            Media m = new Media(-(r.path.hashCode() & 0x7fffffffL) - (1L << 40), Uri.fromFile(pv), false, f, f.getName(),
+                    r.mtime, r.size, 0, 0, r.video, 0);
+            m.preview = pv;
+            out.add(m);
+        }
     }
 
     /** Items in one folder that Android doesn't index (the Locked album), newest first. */

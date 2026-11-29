@@ -97,9 +97,11 @@ public class MapActivity extends Activity {
             List<MediaRepo.Media> found = new ArrayList<>();
             Map<MediaRepo.Media, GeoPoint> pts = new HashMap<>();
             for (MediaRepo.Media m : all) {
-                String key = m.file.getPath() + "|" + m.file.lastModified();
+                long mt = m.cloud() ? m.date : m.file.lastModified();   // online only: as it was on the device
+                String key = m.file.getPath() + "|" + mt;
                 double[] ll;
                 if (known.containsKey(key)) ll = known.get(key);
+                else if (m.cloud()) ll = null;
                 else {
                     try { ll = new ExifInterface(m.file).getLatLong(); } catch (Exception e) { ll = null; }
                     if (ll != null && ll[0] == 0 && ll[1] == 0) ll = null;

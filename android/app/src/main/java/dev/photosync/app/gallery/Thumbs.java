@@ -26,6 +26,7 @@ public final class Thumbs {
 
     /** Preview of an indexed photo/video. */
     public static void load(Context c, ImageView v, MediaRepo.Media m, int px) {
+        if (m.preview != null) { loadFile(v, m.preview, false, px); return; }   // online only
         if (!m.indexed) { loadFile(v, m.file, m.video, px); return; }
         String key = m.uri + "@" + px;
         show(v, key, () -> c.getContentResolver().loadThumbnail(m.uri, new Size(px, px), null));

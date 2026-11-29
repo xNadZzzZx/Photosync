@@ -69,7 +69,9 @@ public class ViewerActivity extends Activity {
         top.addView(when, new LinearLayout.LayoutParams(0, -2, 1));
         cloud = Ui.label(this, "", 13, Color.WHITE, true);
         cloud.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4));
-        cloud.setOnClickListener(v -> Toast.makeText(this, cloudInfo, Toast.LENGTH_LONG).show());
+        cloud.setOnClickListener(v -> {
+            if (current().cloud()) keepOnDevice(); else Toast.makeText(this, cloudInfo, Toast.LENGTH_LONG).show();
+        });
         top.addView(cloud);
         root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
@@ -83,6 +85,7 @@ public class ViewerActivity extends Activity {
         });
         addBottom("Edit", v -> {
             MediaRepo.Media m = current();
+            if (needsFile(m)) return;
             startActivityForResult(new android.content.Intent(this, m.video ? TrimActivity.class : EditorActivity.class)
                     .putExtra("path", m.file.getPath()), 77);
         });
@@ -128,8 +131,12 @@ public class ViewerActivity extends Activity {
             pm.getMenu().add(0, 11, 4, "Tags and note…");
             pm.getMenu().add(0, 12, 6, "Move to Locked album");
         }
+        if (m.cloud()) pm.getMenu().add(0, 13, 0, "⬇ Keep on this device");
         pm.setOnMenuItemClickListener(it -> {
-            switch (it.getItemId()) {
+            int id = it.getItemId();
+            if (m.cloud() && (id == 2 || id == 3 || id == 4 || id == 6 || id == 7 || id == 8 || id == 10 || id == 12)) { needsFile(m); return true; }
+            switch (id) {
+                case 13: keepOnDevice(); break;
                 case 1: details(); break;
                 case 2: case 3:
                     if (Actions.rotate(this, m, it.getItemId() == 3)) {
@@ -152,6 +159,37 @@ public class ViewerActivity extends Activity {
             return true;
         });
         pm.show();
+    }
+
+    /** Online-only photos must come back to the device for this. */
+    private boolean needsFile(MediaRepo.Media m) {
+        if (!m.cloud()) return false;
+        Toast.makeText(this, "This one is online only. Tap ☁ at the top to keep it on the device first.", Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    /** Brings an online-only photo back onto the device, where it was. */
+    private void keepOnDevice() {
+        MediaRepo.Media m = current();
+        dev.photosync.app.Offload off = dev.photosync.app.Offload.get(this);
+        String sp = Actions.syncPath(this, m.file);
+        dev.photosync.app.Offload.Row r = sp == null ? null : off.row(sp);
+        if (r == null) return;
+        if (dev.photosync.app.Offload.keepDays(this) == 0)
+            Toast.makeText(this, "Note: \"Keep on this device\" is set to Nothing, so it may go online-only again at the next sync.",
+                    Toast.LENGTH_LONG).show();
+        cloud.setText("⬇ Downloading…");
+        io.execute(() -> {
+            String err = null;
+            try { Actions.lastDest = off.restore(r, m.file); } catch (Exception e) { err = e.getMessage(); }
+            String e = err;
+            main.post(() -> {
+                if (e != null) { Toast.makeText(this, "Couldn't download: " + e, Toast.LENGTH_LONG).show(); title(); return; }
+                android.media.MediaScannerConnection.scanFile(this, new String[]{m.file.getPath()}, null, null);
+                Toast.makeText(this, "Saved on this device", Toast.LENGTH_SHORT).show();
+                refreshCurrent(m);
+            });
+        });
     }
 
     @Override protected void onStart() {
@@ -261,6 +299,12 @@ public class ViewerActivity extends Activity {
         fav.setText(on ? "♥" : "♡");
         fav.setTextColor(on ? 0xFFFF5A6E : Color.WHITE);
         SyncStatus.State st = SyncStatus.of(this, current().file);
+        if (current().cloud()) {
+            cloud.setVisibility(View.VISIBLE);
+            cloud.setText("☁ Online only · ⬇ Keep on device");
+            cloud.setBackground(Ui.pill(Ui.ACCENT, 999));
+            return;
+        }
         cloud.setVisibility(st == SyncStatus.State.NONE ? View.GONE : View.VISIBLE);
         boolean done = st == SyncStatus.State.DONE;
         cloud.setText(done ? "☁ ✓ Saved" : "☁ ↑ Waiting");
@@ -363,6 +407,12 @@ public class ViewerActivity extends Activity {
 
             /** Videos open in the full player (speed, frame by frame, save frame). */
             void startVideo() {
+                if (m.cloud()) {
+                    Actions.withFiles(ViewerActivity.this, java.util.Collections.singletonList(m), got ->
+                            startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
+                                    .setData(got.get(0).uri).putExtra("path", got.get(0).file.getPath())));
+                    return;
+                }
                 startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
                         .setData(m.uri).putExtra("path", m.file.getPath()));
             }
@@ -402,6 +452,10 @@ public class ViewerActivity extends Activity {
             h.img.setTag(m.uri);
             h.motion.setVisibility(View.GONE);
             h.motionAt = -1;
+            if (m.cloud()) {                        // online only: preview now, full photo from the cloud
+                showCloud(h, m);
+                return;
+            }
             if (!m.video) io.execute(() -> {
                 long at = MotionPhoto.find(m.file);
                 main.post(() -> { if (m == h.m && at > 0) { h.motionAt = at; h.motion.setVisibility(View.VISIBLE); } });
@@ -422,6 +476,27 @@ public class ViewerActivity extends Activity {
                 } catch (Exception ignored) {}
                 Bitmap res = bmp;
                 main.post(() -> { if (m.uri.equals(h.img.getTag()) && res != null) h.img.setImageBitmap(res); });
+            });
+        }
+
+        private void showCloud(H h, MediaRepo.Media m) {
+            int max = Math.max(getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels) * 2;
+            io.execute(() -> {
+                Bitmap pv = android.graphics.BitmapFactory.decodeFile(m.preview.getPath());
+                main.post(() -> { if (m.uri.equals(h.img.getTag()) && pv != null) h.img.setImageBitmap(pv); });
+                if (m.video) return;
+                try {
+                    dev.photosync.app.Offload off = dev.photosync.app.Offload.get(ViewerActivity.this);
+                    dev.photosync.app.Offload.Row r = off.row(Actions.syncPath(ViewerActivity.this, m.file));
+                    if (r == null) return;
+                    java.io.File full = off.cached(r);
+                    Bitmap bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(full), (d, info, src) -> {
+                        int w = info.getSize().getWidth(), hh = info.getSize().getHeight();
+                        float f = Math.min(1f, (float) max / Math.max(w, hh));
+                        if (f < 1f) d.setTargetSize(Math.max(1, Math.round(w * f)), Math.max(1, Math.round(hh * f)));
+                    });
+                    main.post(() -> { if (m.uri.equals(h.img.getTag()) && bmp != null) h.img.setImageBitmap(bmp); });
+                } catch (Exception ignored) { /* offline: the preview stays */ }
             });
         }
 

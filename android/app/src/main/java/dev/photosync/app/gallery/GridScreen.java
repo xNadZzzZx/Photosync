@@ -123,7 +123,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
                     case 8: Locked.moveIn(this, sel, this::afterChange); break;
                     case 5: case 6: {
                         List<MediaRepo.Media> photos = new ArrayList<>();
-                        for (MediaRepo.Media m : sel) if (!m.video) photos.add(m);
+                        for (MediaRepo.Media m : sel) if (!m.video && !m.cloud()) photos.add(m);
                         int max = it.getItemId() == 5 ? 6 : 40;
                         if (photos.size() < 2 || photos.size() > max) {
                             android.widget.Toast.makeText(this, "Select 2–" + max + " photos (not videos)", android.widget.Toast.LENGTH_SHORT).show();

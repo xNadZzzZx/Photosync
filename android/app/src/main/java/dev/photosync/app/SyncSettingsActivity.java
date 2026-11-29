@@ -25,7 +25,7 @@ import java.util.Map;
 public class SyncSettingsActivity extends Activity {
     private static final int PICK_FOLDER = 4712;
     private TextView status, log, access, nasResult;
-    private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder;
+    private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder, nasName;
     private CompoundButton mobile, roaming, google, nasOn;
     private LinearLayout folderList;
     private SharedPreferences prefs;
@@ -92,8 +92,10 @@ public class SyncSettingsActivity extends Activity {
 
         // ---- NAS
         c = section(col, "🗄", "Synology NAS", () -> !Prefs.nasOn(this) ? "Off"
-                : "On · " + (Prefs.nasQc(this).isEmpty() ? Prefs.nasLan(this) : Prefs.nasQc(this)) + " · " + Prefs.nasFolder(this));
+                : "On · " + Prefs.nasName(this) + " · " + Prefs.nasFolder(this));
         nasOn = toggle(c, "Sync with my NAS", Prefs.nasOn(this));
+        nasName = field(c, "Name to show (e.g. ZGamer)", prefs.getString("nas_name", ""), false);
+        nasName.setHint(Prefs.nasName(this));
         nasQc = field(c, "QuickConnect ID (the part before .quickconnect.to)", Prefs.nasQc(this), false);
         nasLan = field(c, "Home address - optional, faster at home (e.g. http://192.168.1.20:5000)", Prefs.nasLan(this), false);
         nasUser = field(c, "User name", Prefs.nasUser(this), false);
@@ -103,6 +105,35 @@ public class SyncSettingsActivity extends Activity {
         nasOtp.setInputType(InputType.TYPE_CLASS_NUMBER);
         c.addView(Ui.button(this, "Connect to NAS", true, v -> connectNas()), wrap());
         nasResult = small(c, "");
+
+        // ---- On this device (online-only photos)
+        c = section(col, "📱", "On this device", () -> {
+            int n = Offload.get(this).count();
+            return Offload.keepName(this).replace(" (all photos on this device)", "")
+                    + (n > 0 ? " · " + n + " online only" : "");
+        });
+        small(c, "Photos that are safely on " + (Prefs.nasOn(this) ? Prefs.nasName(this) : "the cloud")
+                + (Prefs.nasOn(this) && Prefs.googleOn(this) ? " and Google Drive" : "")
+                + " can be removed from this device to save space. You still see them in the gallery (from a small preview, "
+                + "with a ☁ badge); they download when you open them. Tap ☁ in the viewer to keep one here. "
+                + "This setting is for this device only; the PC keeps everything.");
+        TextView keep = Ui.button(this, "Keep: " + Offload.keepName(this), false, null);
+        keep.setOnClickListener(v -> {
+            int cur = 0;
+            for (int i = 0; i < Offload.KEEP.length; i++) if (Offload.KEEP[i] == Offload.keepDays(this)) cur = i;
+            new android.app.AlertDialog.Builder(this).setTitle("Keep on this device")
+                    .setSingleChoiceItems(Offload.KEEP_NAMES, cur, (d, w) -> {
+                        prefs.edit().putInt("device_keep_days", Offload.KEEP[w]).apply();
+                        keep.setText("Keep: " + Offload.KEEP_NAMES[w]);
+                        d.dismiss();
+                        refreshSummaries();
+                        toast(Offload.KEEP[w] == -1 ? "Online-only photos come back at the next sync"
+                                : "Applied after the next sync (only photos already safe everywhere)");
+                        save();
+                        SyncWorker.runNow(this, false);
+                    }).show();
+        });
+        c.addView(keep, wrap());
 
         // ---- When to sync
         c = section(col, "⏱", "When to sync", () -> (prefs.getBoolean("enabled", false) ? "Automatic" : "Automatic sync is off")
@@ -289,6 +320,7 @@ public class SyncSettingsActivity extends Activity {
                 .putString("drive", drive.getText().toString().trim().replaceAll("^/+|/+$", ""))
                 .putBoolean("nas_enabled", nasOn.isChecked())
                 .putString("nas_qc", nasQc.getText().toString().trim())
+                .putString("nas_name", nasName.getText().toString().trim())
                 .putString("nas_lan", nasLan.getText().toString().trim())
                 .putString("nas_user", nasUser.getText().toString().trim())
                 .putString("nas_folder", "/" + nasFolder.getText().toString().trim().replaceAll("^/+|/+$", ""))

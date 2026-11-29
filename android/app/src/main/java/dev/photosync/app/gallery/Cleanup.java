@@ -39,6 +39,9 @@ public final class Cleanup {
         Map<String, AnalysisDb.Quality> known = db.quality();
         Map<MediaRepo.Media, AnalysisDb.Quality> q = new LinkedHashMap<>();
         List<MediaRepo.Media> photos = new ArrayList<>();
+        List<MediaRepo.Media> here = new ArrayList<>();
+        for (MediaRepo.Media m : all) if (!m.cloud()) here.add(m);           // online-only photos aren't on the device
+        all = here;
         for (MediaRepo.Media m : all) if (!m.video) photos.add(m);
         int done = 0;
         for (MediaRepo.Media m : photos) {

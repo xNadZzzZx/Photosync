@@ -118,6 +118,14 @@ public final class Ui {
 
     public static final int SYNC_GREEN = 0xFF22C55E;
 
+    /** Blue cloud = online only (on the NAS / Google Drive, opens from there). */
+    public static void cloudBadge(TextView t) {
+        t.setVisibility(View.VISIBLE);
+        t.setText("☁");
+        t.setTextColor(WHITE);
+        t.setBackground(pill(ACCENT, 999));
+    }
+
     /** Green circle with ✓ = uploaded and saved in the cloud; grey ↑ = not uploaded yet; hidden = not synced. */
     public static void syncBadge(TextView t, SyncStatus.State st) {
         if (st == SyncStatus.State.NONE) { t.setVisibility(View.GONE); return; }

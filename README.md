@@ -206,6 +206,12 @@ or the PC. Only the photo's position is sent to Android's place-name service (to
 
 On the phone: about 30 seconds after a new photo or video appears, when you open the app (if the last sync was over 5 minutes ago), right after you move or delete something, and every 15 minutes anyway. ⟳ syncs straight away. While it syncs, the bottom of the side menu (and the notification) shows e.g. *NAS: uploading 12 of 340 · 1.2 GB of 4.8 GB*. Automatic syncs follow your Wi-Fi / mobile data / roaming settings.
 
+### Online-only photos (save space on the phone)
+
+Sync and settings → **On this device** → *Keep*: Everything (default), last year, last 3 months, last 30 days, or nothing. Photos outside that time **that are already safely on every place you sync with** are removed from the device after a sync; a small preview stays, so they still show in the gallery with a blue **☁** badge. Opening one downloads it on the fly (kept in the cache, which Android clears when space is short). Tap **☁ Online only · Keep on device** in the viewer to put it back for good; set *Keep* back to Everything to bring them all back. Deleting an online-only photo deletes it on the NAS / Drive at the next sync (into their Recycle Bin); moving it to another album moves it there too. Editing, rotating or renaming needs it on the device first. The setting is per device; the PC always keeps everything. The Locked album always stays on the device.
+
+The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
+
 ### Picture size and Recycle bin
 
 On a tablet there's a size slider at the top right (left = smaller, right = bigger); on a phone, pinch the grid. The size is remembered on this device only and never synced. The Recycle bin keeps deleted items for 90 days by default; change it with ⏱ in the Recycle bin (30 days to 1 year, or until you empty it).

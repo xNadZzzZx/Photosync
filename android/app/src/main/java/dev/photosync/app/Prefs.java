@@ -74,6 +74,14 @@ public final class Prefs {
 
     // --- NAS
     public static boolean nasOn(Context c) { return get(c).getBoolean("nas_enabled", false); }
+    /** Name shown for the NAS (e.g. "ZGamer"); defaults to the QuickConnect ID. */
+    public static String nasName(Context c) {
+        String n = get(c).getString("nas_name", "").trim();
+        if (!n.isEmpty()) return n;
+        String q = nasQc(c).trim();
+        return q.isEmpty() ? "NAS" : Character.toUpperCase(q.charAt(0)) + q.substring(1);
+    }
+
     public static String nasQc(Context c) { return get(c).getString("nas_qc", ""); }
     public static String nasLan(Context c) { return get(c).getString("nas_lan", ""); }
     public static String nasUser(Context c) { return get(c).getString("nas_user", ""); }

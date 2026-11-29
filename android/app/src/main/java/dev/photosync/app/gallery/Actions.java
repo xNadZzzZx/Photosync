@@ -87,6 +87,10 @@ public final class Actions {
         int n = 0;
         for (MediaRepo.Media m : items) {
             String sp = syncPath(c, m.file);
+            if (m.cloud()) {                 // online only: forget it here; the next sync deletes it on the NAS / Drive
+                if (sp != null) { dev.photosync.app.Offload.get(c).remove(sp); n++; }
+                continue;
+            }
             File dest = unique(new File(bin, sp != null ? sp : "Other/" + m.file.getName()));
             dest.getParentFile().mkdirs();
             if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) { changed.add(m.file); n++; }
@@ -221,6 +225,11 @@ public final class Actions {
         for (MediaRepo.Media m : items) {
             if (dir.equals(m.file.getParentFile())) continue;
             File dest = unique(new File(dir, m.file.getName()));
+            if (m.cloud()) {                 // online only: moved in the list; the next sync moves it on the NAS / Drive
+                String from = syncPath(c, m.file), to = syncPath(c, dest);
+                if (from != null && to != null) { dev.photosync.app.Offload.get(c).rename(from, to); n++; Library.moved(c, m.file, dest); }
+                continue;
+            }
             if (dev.photosync.app.core.LocalFolder.moveFile(m.file, dest)) {
                 changed.add(m.file); changed.add(dest); n++;
                 lastDest = dest;
@@ -235,6 +244,7 @@ public final class Actions {
     static void copy(Context c, List<MediaRepo.Media> items, File dir) {
         List<File> changed = new ArrayList<>();
         for (MediaRepo.Media m : items) {
+            if (m.cloud()) continue;                 // online only: download it first
             File dest = unique(new File(dir, m.file.getName()));
             try (java.io.InputStream in = new java.io.FileInputStream(m.file);
                  java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
@@ -251,6 +261,7 @@ public final class Actions {
 
     // ------------------------------------------------------------------ rename, rotate, favourites
     public static void rename(Activity a, MediaRepo.Media m, Done done) {
+        if (m.cloud()) { Toast.makeText(a, "Download it to the device first (☁ at the top)", Toast.LENGTH_SHORT).show(); return; }
         String n = m.file.getName(), ext = "";
         int dot = n.lastIndexOf('.');
         if (dot > 0) { ext = n.substring(dot); n = n.substring(0, dot); }
@@ -392,7 +403,38 @@ public final class Actions {
         }
     }
 
-    public static void share(Activity a, List<MediaRepo.Media> items) {
+    /** Online-only photos are downloaded (to the cache) first, then whatever needs a real file runs. */
+    public static void withFiles(Activity a, List<MediaRepo.Media> items, java.util.function.Consumer<List<MediaRepo.Media>> then) {
+        boolean any = false;
+        for (MediaRepo.Media m : items) if (m.cloud()) any = true;
+        if (!any) { then.accept(items); return; }
+        Toast.makeText(a, "Getting it from the cloud…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            List<MediaRepo.Media> out = new ArrayList<>();
+            String err = null;
+            for (MediaRepo.Media m : items) {
+                if (!m.cloud()) { out.add(m); continue; }
+                try {
+                    dev.photosync.app.Offload off = dev.photosync.app.Offload.get(a);
+                    dev.photosync.app.Offload.Row r = off.row(syncPath(a, m.file));
+                    if (r == null) continue;
+                    File f = off.cached(r);
+                    out.add(new MediaRepo.Media(m.id, Uri.fromFile(f), false, f, m.name, m.date, m.size, m.width, m.height, m.video, m.duration));
+                } catch (Exception e) { err = e.getMessage(); }
+            }
+            String e = err;
+            a.runOnUiThread(() -> {
+                if (e != null) Toast.makeText(a, "Couldn't get it from the cloud: " + e, Toast.LENGTH_LONG).show();
+                if (!out.isEmpty()) then.accept(out);
+            });
+        }).start();
+    }
+
+    public static void share(Activity a, List<MediaRepo.Media> list) {
+        boolean cloud = false;
+        for (MediaRepo.Media m : list) if (m.cloud()) cloud = true;
+        if (cloud) { withFiles(a, list, got -> share(a, got)); return; }
+        List<MediaRepo.Media> items = list;
         Intent i;
         boolean keptLocation = false;
         for (MediaRepo.Media m : items) if (stripLocation(a) && (m.video || MediaRepo.ext(m.file.getName()).startsWith("hei"))) keptLocation = true;

@@ -267,7 +267,7 @@ public class GalleryGrid {
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
             album.setVisibility(inCamera(m) ? View.GONE : View.VISIBLE);
             SyncStatus.State st = SyncStatus.of(c, m.file);
-            Ui.syncBadge(synced, st);
+            if (m.cloud()) Ui.cloudBadge(synced); else Ui.syncBadge(synced, st);
             boolean on = selected.contains(m.id);
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
             check.setText(on ? "✓" : "");

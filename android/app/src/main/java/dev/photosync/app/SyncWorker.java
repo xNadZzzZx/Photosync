@@ -22,6 +22,8 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import dev.photosync.app.core.LocalFolder;
 import dev.photosync.app.core.Sync;
+import dev.photosync.app.gallery.Locked;
+import dev.photosync.app.gallery.MediaRepo;
 
 /** Runs one sync. WorkManager starts it every 15 minutes, after reboots too. */
 public class SyncWorker extends Worker {
@@ -143,14 +145,21 @@ public class SyncWorker extends Worker {
                 }
             }
             List<String> results = new ArrayList<>();
+            okRemotes.clear(); tried = 0;
             boolean anyTarget = false;
             if (Prefs.googleOn(c) && prefs(c).getBoolean("signed_in", false)) {
                 anyTarget = true;
-                results.add(syncTarget(c, "google", "Drive", roots, dry));
+                tried++;
+                results.add(syncTarget(c, "google", "Google Drive", roots, dry));
             }
             if (Prefs.nasOn(c) && !Prefs.nasUser(c).isEmpty()) {
                 anyTarget = true;
-                results.add(syncTarget(c, "nas", "NAS", roots, dry));
+                tried++;
+                results.add(syncTarget(c, "nas", Prefs.nasName(c), roots, dry));
+            }
+            if (!dry && anyTarget && okRemotes.size() == tried) {
+                String sp = space(c, roots);              // online-only photos: free up space / bring back
+                if (!sp.isEmpty()) results.add(sp);
             }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
             status(c, anyTarget ? (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
@@ -167,21 +176,27 @@ public class SyncWorker extends Worker {
         SqliteState state = new SqliteState(c, name);
         NasClient nas = null;
         try {
-            LocalFolder local = new LocalFolder(roots, Prefs.trash(), state, files -> scanMedia(c, files));
+            LocalFolder real = new LocalFolder(roots, Prefs.trash(), state, files -> scanMedia(c, files));
+            Offload.Local local = new Offload.Local(real, Offload.get(c));
             Sync.Remote remote;
             progress(c, label + ": looking at the files…", 0, 0);
             if (name.equals("nas")) {
                 remote = nas = Prefs.nas(c, state, null).connect();
-                nas.listProgress = (d, t) -> progress(c, "NAS: checking files already there, " + d + " of " + t, d, t);
+                nas.listProgress = (d, t) -> progress(c, label + ": checking files already there, " + d + " of " + t, d, t);
                 String did = nas.deviceId();
                 if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
             } else {
                 remote = new DriveClient(Auth.background(c), Prefs.driveFolder(c));
             }
             Map<String, Sync.Entry> L = local.scan();
-            Map<String, Sync.Entry> R = Sync.within(remote.listAll(), local::covers);   // other PC folders are left alone
-            Map<String, String> S = Sync.within(state.all(), local::covers);
-            List<Sync.Action> actions = Sync.plan(L, R, S, Sync.within(state.md5s(), local::covers));
+            Map<String, Sync.Entry> R = Sync.within(remote.listAll(), real::covers);   // other PC folders are left alone
+            Map<String, String> S = Sync.within(state.all(), real::covers);
+            List<Sync.Action> actions = new ArrayList<>();
+            for (Sync.Action a : Sync.plan(L, R, S, Sync.within(state.md5s(), real::covers))) {
+                // an online-only photo can't be uploaded from here (e.g. a newly added target): the PC still has it
+                if ((a.kind.equals("upload") || a.kind.equals("conflict")) && local.isCloud(a.path)) continue;
+                actions.add(a);
+            }
             List<Sync.Action> work = new ArrayList<>();
             for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
             if (dry) {
@@ -218,8 +233,9 @@ public class SyncWorker extends Worker {
                         done[1] += b == null ? 0 : b;
                     });
             counts.remove("record"); counts.remove("forget");
+            if (!counts.containsKey("errors")) okRemotes.put(name, remote);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
-                    + ": " + describe(counts, name.equals("nas") ? "NAS" : "Drive");
+                    + ": " + describe(counts, label);
         } catch (Sync.MassDeleteException e) {
             log(c, label + ": " + e.getMessage());
             notifyUser(c, "PhotoSync paused (" + label + ")", e.getMessage());
@@ -234,6 +250,83 @@ public class SyncWorker extends Worker {
             if (nas != null) nas.logout();
             state.close();
         }
+    }
+
+    private final Map<String, Sync.Remote> okRemotes = new LinkedHashMap<>();
+    private int tried;
+
+    /**
+     * "Keep on this device": photos older than the chosen time that are safely on every target become
+     * online-only (preview kept, file removed); online-only photos inside the time come back.
+     */
+    private String space(Context c, Map<String, File> roots) {
+        int days = Offload.keepDays(c);
+        Offload off = Offload.get(c);
+        if (days == -1 && off.count() == 0) return "";
+        long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        String first = okRemotes.keySet().iterator().next();
+        SqliteState hashes = new SqliteState(c, first);
+        int back = 0, freed = 0, failed = 0;
+        long freedBytes = 0;
+        List<File> changed = new ArrayList<>();
+        try {
+            LocalFolder lf = new LocalFolder(roots, Prefs.trash(), hashes, files -> {});
+            // 1. bring back what should be on the device
+            List<Offload.Row> want = new ArrayList<>();
+            for (Offload.Row r : off.all())
+                if (lf.covers(r.path) && (days == -1 || (days > 0 && r.mtime >= cutoff))) want.add(r);
+            for (int i = 0; i < want.size(); i++) {
+                Offload.Row r = want.get(i);
+                progress(c, "Bringing photos back to this device, " + (i + 1) + " of " + want.size(), i + 1, want.size());
+                try { changed.add(off.restore(r, lf.file(r.path))); back++; }
+                catch (IOException e) { failed++; log(c, "Could not bring back " + r.path + ": " + e.getMessage()); }
+            }
+            if (days == -1) return back + failed == 0 ? "" : "On this device: " + back + " brought back"
+                    + (failed > 0 ? ", " + failed + " not yet (see log)" : "");
+            // 2. free up space: only photos that every target has, unchanged
+            Map<String, Map<String, String>> synced = new HashMap<>();
+            for (String t : okRemotes.keySet()) {
+                SqliteState st = new SqliteState(c, t);
+                try { synced.put(t, st.all()); } finally { st.close(); }
+            }
+            Map<String, Sync.Entry> L = lf.scan();
+            List<String> todo = new ArrayList<>();
+            for (Map.Entry<String, Sync.Entry> e : L.entrySet()) {
+                String p = e.getKey();
+                if (p.startsWith(Locked.KEY + "/")) continue;                    // the Locked album stays here
+                File f = lf.file(p);
+                if (f.lastModified() >= cutoff) continue;
+                boolean everywhere = true;
+                for (Map.Entry<String, Sync.Remote> t : okRemotes.entrySet())
+                    if (!e.getValue().hash.equals(synced.get(t.getKey()).get(p)) || t.getValue().entry(p) == null) everywhere = false;
+                if (everywhere) todo.add(p);
+            }
+            for (int i = 0; i < todo.size(); i++) {
+                String p = todo.get(i);
+                progress(c, "Freeing up space, " + (i + 1) + " of " + todo.size(), i + 1, todo.size());
+                File f = lf.file(p);
+                long size = f.length();
+                Sync.Remote nr = okRemotes.get("nas"), gr = okRemotes.get("google");
+                String ext = MediaRepo.ext(f.getName());
+                boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
+                        || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");
+                if (off.offload(p, f, L.get(p), nr == null ? null : nr.entry(p).id, gr == null ? null : gr.entry(p).id, video)) {
+                    freed++; freedBytes += size; changed.add(f);
+                }
+            }
+        } catch (IOException e) {
+            log(c, "Keep on this device: " + e.getMessage());
+        } finally {
+            hashes.close();
+            progress(c, "", 0, 0);
+            if (!changed.isEmpty()) scanMedia(c, changed);
+        }
+        if (freed + back + failed == 0) return "";
+        List<String> parts = new ArrayList<>();
+        if (freed > 0) parts.add(freed + " made online-only (" + size(c, freedBytes) + " freed)");
+        if (back > 0) parts.add(back + " brought back");
+        if (failed > 0) parts.add(failed + " not yet (see log)");
+        return "On this device: " + String.join(", ", parts);
     }
 
     private static void scanMedia(Context c, List<File> files) {
@@ -256,8 +349,7 @@ public class SyncWorker extends Worker {
             switch (e.getKey()) {
                 case "upload": out.add(n + " uploaded"); break;
                 case "download": out.add(n + " downloaded"); break;
-                case "delete_remote": out.add(n + " deleted on " + (where.equals("NAS") ? "the NAS" : "Drive")
-                        + " (in its Recycle Bin)"); break;
+                case "delete_remote": out.add(n + " deleted on " + where + " (in its Recycle Bin)"); break;
                 case "delete_local": out.add(n + " deleted here (in Recycle bin)"); break;
                 case "move_local": case "move_remote": out.add(n + " moved"); break;
                 case "conflict": out.add(n + " changed in two places (both kept)"); break;

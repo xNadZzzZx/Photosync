@@ -20,7 +20,7 @@ import dev.photosync.app.Prefs;
  */
 public final class Locked {
     private Locked() {}
-    static final String KEY = "Locked";
+    public static final String KEY = "Locked";
     private static final int AUTH = BiometricManager.Authenticators.BIOMETRIC_STRONG
             | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
     private static boolean unlocked;
@@ -91,7 +91,11 @@ public final class Locked {
 
     // ------------------------------------------------------------------ moving in / out
     /** Asks, then moves the items into the Locked album. */
-    public static void moveIn(Activity a, List<MediaRepo.Media> items, Actions.Done done) {
+    public static void moveIn(Activity a, List<MediaRepo.Media> all, Actions.Done done) {
+        List<MediaRepo.Media> items = new ArrayList<>();
+        for (MediaRepo.Media m : all) if (!m.cloud()) items.add(m);
+        if (items.size() < all.size())
+            android.widget.Toast.makeText(a, "Online-only photos must be downloaded first", android.widget.Toast.LENGTH_SHORT).show();
         if (items.isEmpty()) return;
         CheckBox backup = new CheckBox(a);
         backup.setText("Keep backing them up (in a \"Locked\" folder on Google Drive / the NAS / your PC)");

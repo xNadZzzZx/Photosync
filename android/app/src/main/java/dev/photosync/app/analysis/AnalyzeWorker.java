@@ -55,7 +55,7 @@ public class AnalyzeWorker extends Worker {
             AnalysisDb db = AnalysisDb.get(c);
             List<MediaRepo.Media> photos = new ArrayList<>();
             Set<String> paths = new HashSet<>();
-            for (MediaRepo.Media m : MediaRepo.load(c)) if (!m.video) { photos.add(m); paths.add(m.file.getPath()); }
+            for (MediaRepo.Media m : MediaRepo.load(c)) if (!m.video && !m.cloud()) { photos.add(m); paths.add(m.file.getPath()); }
             db.prune(paths);
             Set<String> done = db.analyzedKeys();
             List<MediaRepo.Media> todo = new ArrayList<>();
