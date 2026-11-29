@@ -323,7 +323,10 @@ public class NasClient implements Sync.Remote {
             while (true) {
                 JSONObject st = call(api, "status", q);
                 if (st.optBoolean("finished", false)) return st;
-                if (System.currentTimeMillis() - t0 > 600000) throw new NasException("NAS task timed out", 0);
+                // an MD5 the NAS hasn't finished in 2 minutes is treated like a lost one (read the file instead)
+                long limit = api.endsWith(".MD5") ? 120000 : 600000;
+                if (System.currentTimeMillis() - t0 > limit)
+                    throw new NasException("NAS task timed out", api.endsWith(".MD5") ? 599 : 0);
                 try { Thread.sleep(delay); } catch (InterruptedException e) { throw new InterruptedIOException(); }
                 delay = Math.min(delay * 3 / 2, 2000);
             }

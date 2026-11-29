@@ -255,8 +255,9 @@ class Nas:
                 st = self._call(api, "status", {"taskid": tid})
                 if st.get(status_key):
                     return st
-                if time.time() - t0 > timeout:
-                    raise NasError(f"NAS task {api} timed out")
+                if time.time() - t0 > (120 if api.endswith(".MD5") else timeout):
+                    # an MD5 the NAS hasn't finished in 2 minutes is treated like a lost one
+                    raise NasError(f"NAS task {api} timed out", 599 if api.endswith(".MD5") else None)
                 time.sleep(delay)
                 delay = min(delay * 1.5, 2)
         finally:
