@@ -3,4 +3,5 @@
 <paths>
     <external-path name="phone" path="." />
     <root-path name="storage" path="/storage" />
+    <cache-path name="share" path="share/" />
 </paths>

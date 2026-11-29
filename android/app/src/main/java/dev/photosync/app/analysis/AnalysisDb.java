@@ -23,7 +23,7 @@ public class AnalysisDb extends SQLiteOpenHelper {
         return instance;
     }
 
-    private AnalysisDb(Context c) { super(c, "analysis.db", null, 2); }
+    private AnalysisDb(Context c) { super(c, "analysis.db", null, 3); }
 
     @Override public void onCreate(SQLiteDatabase d) {
         d.execSQL("CREATE TABLE analyzed (path TEXT PRIMARY KEY, mtime INTEGER)");
@@ -46,9 +46,33 @@ public class AnalysisDb extends SQLiteOpenHelper {
         d.execSQL("CREATE TABLE IF NOT EXISTS geo (path TEXT PRIMARY KEY)");
         d.execSQL("CREATE TABLE IF NOT EXISTS geocache (k TEXT PRIMARY KEY, places TEXT)");
         d.execSQL("CREATE TABLE IF NOT EXISTS translations (en TEXT, lang TEXT, tr TEXT, norm TEXT, PRIMARY KEY (en, lang))");
+        createV3(d);
     }
 
-    @Override public void onUpgrade(SQLiteDatabase d, int o, int n) { if (o < 2) createV2(d); }
+    /** Version 3: GPS position of each photo (for the map). lat/lon NULL = no position in the photo. */
+    private static void createV3(SQLiteDatabase d) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS coords (path TEXT PRIMARY KEY, mtime INTEGER, lat REAL, lon REAL)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase d, int o, int n) { if (o < 2) createV2(d); if (o < 3) createV3(d); }
+
+    // ------------------------------------------------------------------ map positions
+    /** path -> {lat, lon} (null entry = checked, no position), for files checked at this mtime. */
+    public synchronized Map<String, double[]> coords() {
+        Map<String, double[]> out = new HashMap<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT path, mtime, lat, lon FROM coords", null)) {
+            while (c.moveToNext())
+                out.put(c.getString(0) + "|" + c.getLong(1), c.isNull(2) ? null : new double[]{c.getDouble(2), c.getDouble(3)});
+        }
+        return out;
+    }
+
+    public synchronized void saveCoords(String path, long mtime, double[] ll) {
+        ContentValues v = new ContentValues();
+        v.put("path", path); v.put("mtime", mtime);
+        if (ll != null) { v.put("lat", ll[0]); v.put("lon", ll[1]); } else { v.putNull("lat"); v.putNull("lon"); }
+        getWritableDatabase().insertWithOnConflict("coords", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
 
     /** Lower case without accents, so "rzeszow" finds "Rzeszów" and "plaza" finds "plaża". */
     public static String norm(String s) {
@@ -92,7 +116,7 @@ public class AnalysisDb extends SQLiteOpenHelper {
         SQLiteDatabase d = getWritableDatabase();
         ContentValues v = new ContentValues();
         v.put("path", to);
-        for (String t : new String[]{"analyzed", "labels", "faces", "places", "geo"}) d.update(t, v, "path=?", new String[]{from});
+        for (String t : new String[]{"analyzed", "labels", "faces", "places", "geo", "coords"}) d.update(t, v, "path=?", new String[]{from});
     }
 
     /** Drop entries for files that no longer exist. */

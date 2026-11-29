@@ -135,6 +135,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 1));
         lp.setMargins(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10));
         panelItems.addView(line, lp);
+        panelItems.addView(item("Map", "", false,
+                v -> { closeOverlay(); startActivity(new Intent(this, MapActivity.class)); }));
         panelItems.addView(item("Recycle bin", String.valueOf(Actions.trashed().size()), false,
                 v -> { closeOverlay(); startActivity(new Intent(this, TrashActivity.class)); }));
         panelItems.addView(item("Sync and settings", "", false,

@@ -348,15 +348,49 @@ public final class Actions {
         return m.indexed ? m.uri : androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".files", m.file);
     }
 
+    public static boolean stripLocation(Context c) { return Prefs.get(c).getBoolean("strip_location", true); }
+
+    /**
+     * What gets shared: when "remove location" is on, a copy of the photo without the GPS
+     * position (the original keeps it). Videos and HEIC are shared as they are.
+     */
+    static Uri shareable(Context c, MediaRepo.Media m) {
+        String e = MediaRepo.ext(m.file.getName());
+        if (m.video || !stripLocation(c) || !(e.equals("jpg") || e.equals("jpeg") || e.equals("png") || e.equals("webp")))
+            return shareUri(c, m);
+        try {
+            File dir = new File(c.getCacheDir(), "share");
+            dir.mkdirs();
+            File copy = new File(dir, m.file.getName());
+            try (java.io.InputStream in = new java.io.FileInputStream(m.file); java.io.OutputStream out = new java.io.FileOutputStream(copy)) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+            androidx.exifinterface.media.ExifInterface x = new androidx.exifinterface.media.ExifInterface(copy);
+            for (String t : new String[]{"GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef", "GPSAltitude",
+                    "GPSAltitudeRef", "GPSTimeStamp", "GPSDateStamp", "GPSProcessingMethod", "GPSImgDirection",
+                    "GPSImgDirectionRef", "GPSSpeed", "GPSSpeedRef", "GPSDestBearing", "GPSDestBearingRef",
+                    "GPSHPositioningError", "GPSAreaInformation", "GPSMapDatum", "GPSTrack", "GPSTrackRef"})
+                x.setAttribute(t, null);
+            x.saveAttributes();
+            return androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".files", copy);
+        } catch (Exception ex) {
+            return shareUri(c, m);
+        }
+    }
+
     public static void share(Activity a, List<MediaRepo.Media> items) {
         Intent i;
+        boolean keptLocation = false;
+        for (MediaRepo.Media m : items) if (stripLocation(a) && (m.video || MediaRepo.ext(m.file.getName()).startsWith("hei"))) keptLocation = true;
+        if (keptLocation) Toast.makeText(a, "Videos and HEIC photos are shared with their location", Toast.LENGTH_SHORT).show();
         if (items.size() == 1) {
-            i = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, shareUri(a, items.get(0)))
+            i = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, shareable(a, items.get(0)))
                     .setType(items.get(0).video ? "video/*" : "image/*");
         } else {
             ArrayList<Uri> uris = new ArrayList<>();
             boolean video = false, image = false;
-            for (MediaRepo.Media m : items) { uris.add(shareUri(a, m)); if (m.video) video = true; else image = true; }
+            for (MediaRepo.Media m : items) { uris.add(shareable(a, m)); if (m.video) video = true; else image = true; }
             i = new Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                     .setType(video && image ? "*/*" : video ? "video/*" : "image/*");
         }

@@ -242,9 +242,10 @@ public class ViewerActivity extends Activity {
         class H extends RecyclerView.ViewHolder {
             final FrameLayout box;
             final ZoomImageView img;
-            final TextView play;
+            final TextView play, motion;
             VideoView video;
             MediaRepo.Media m;
+            long motionAt = -1;
             H(FrameLayout f) {
                 super(f);
                 box = f;
@@ -257,19 +258,34 @@ public class ViewerActivity extends Activity {
                 int s = Ui.dp(ViewerActivity.this, 76);
                 f.addView(play, new FrameLayout.LayoutParams(s, s, Gravity.CENTER));
                 play.setOnClickListener(v -> startVideo());
+                motion = Ui.label(ViewerActivity.this, "◉ Motion", 14, Color.WHITE, true);
+                motion.setBackground(Ui.pill(0x99000000, 999));
+                motion.setPadding(Ui.dp(ViewerActivity.this, 14), Ui.dp(ViewerActivity.this, 8), Ui.dp(ViewerActivity.this, 14), Ui.dp(ViewerActivity.this, 8));
+                FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+                mp.setMargins(0, Ui.dp(ViewerActivity.this, 90), Ui.dp(ViewerActivity.this, 14), 0);
+                f.addView(motion, mp);
+                motion.setVisibility(View.GONE);
+                motion.setOnClickListener(v -> playMotion());
             }
 
+            /** Videos open in the full player (speed, frame by frame, save frame). */
             void startVideo() {
-                stopVideo();
-                video = new VideoView(ViewerActivity.this);
-                MediaController mc = new MediaController(ViewerActivity.this);
-                mc.setAnchorView(video);
-                video.setMediaController(mc);
-                video.setVideoURI(m.uri);
-                box.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-                play.setVisibility(View.GONE);
-                video.setOnPreparedListener(p -> { img.setVisibility(View.INVISIBLE); video.start(); });
-                video.setOnCompletionListener(p -> stopVideo());
+                startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
+                        .setData(m.uri).putExtra("path", m.file.getPath()));
+            }
+
+            void playMotion() {
+                MediaRepo.Media cur = m;
+                long at = motionAt;
+                io.execute(() -> {
+                    java.io.File clip = MotionPhoto.extract(ViewerActivity.this, cur.file, at);
+                    main.post(() -> {
+                        if (clip == null) { Toast.makeText(ViewerActivity.this, "Can't play this motion photo", Toast.LENGTH_SHORT).show(); return; }
+                        startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
+                                .putExtra("path", clip.getPath()).putExtra("loop", true)
+                                .putExtra("saveDir", cur.file.getParent()));
+                    });
+                });
             }
 
             void stopVideo() {
@@ -291,6 +307,12 @@ public class ViewerActivity extends Activity {
             h.stopVideo();
             h.img.setImageDrawable(null);
             h.img.setTag(m.uri);
+            h.motion.setVisibility(View.GONE);
+            h.motionAt = -1;
+            if (!m.video) io.execute(() -> {
+                long at = MotionPhoto.find(m.file);
+                main.post(() -> { if (m == h.m && at > 0) { h.motionAt = at; h.motion.setVisibility(View.VISIBLE); } });
+            });
             int max = Math.max(getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels) * 2;
             io.execute(() -> {
                 Bitmap bmp = null;

@@ -35,6 +35,13 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout" />
         <activity android:name=".SyncSettingsActivity" android:label="Sync" />
+        <activity android:name=".gallery.PersonActivity" />
+        <activity android:name=".gallery.MediaListActivity" />
+        <activity android:name=".gallery.MapActivity" />
+        <activity
+            android:name=".gallery.PlayerActivity"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

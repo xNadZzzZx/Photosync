@@ -96,6 +96,11 @@ public class SyncSettingsActivity extends Activity {
         });
         button(col, "Turn off background sync", v -> { SyncWorker.stop(this); toast("Background sync is off"); });
 
+        section(col, "Sharing");
+        CheckBox strip = check(col, "Remove location from photos I share", prefs.getBoolean("strip_location", true));
+        strip.setOnCheckedChangeListener((btn, on) -> prefs.edit().putBoolean("strip_location", on).apply());
+        text(col, 13).setText("Shared copies of JPEG/PNG/WebP photos are sent without the GPS position. Your own photos keep it.");
+
         section(col, "People and things");
         text(col, 13).setText("Finds faces (so you can name people), things like dogs, cars or beaches, and the place a photo "
                 + "was taken, for search in Polish or English. Runs on this device; only the place names are looked up "

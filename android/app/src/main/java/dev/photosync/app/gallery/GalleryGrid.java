@@ -214,7 +214,7 @@ public class GalleryGrid {
 
     private class Cell extends RecyclerView.ViewHolder {
         final ImageView img;
-        final TextView badge, check, album;
+        final TextView badge, check, album, synced;
         MediaRepo.Media m;
 
         Cell(SquareFrame f) {
@@ -237,6 +237,11 @@ public class GalleryGrid {
             FrameLayout.LayoutParams ap = new FrameLayout.LayoutParams(as, as, Gravity.END | Gravity.TOP);
             ap.setMargins(0, Ui.dp(c, 5), Ui.dp(c, 5), 0);
             f.addView(album, ap);
+            synced = Ui.label(c, "", 11, Ui.WHITE, true);   // ☁ backed up / ↑ waiting
+            synced.setShadowLayer(4, 0, 1, Color.BLACK);
+            FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.BOTTOM);
+            sp.setMargins(Ui.dp(c, 6), 0, 0, Ui.dp(c, 4));
+            f.addView(synced, sp);
             check = Ui.label(c, "", 13, Ui.WHITE, true);
             check.setGravity(Gravity.CENTER);
             int s = Ui.dp(c, 22);
@@ -260,6 +265,8 @@ public class GalleryGrid {
             Thumbs.load(c, img, m, Math.min(px, 480));
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
             album.setVisibility(inCamera(m) ? View.GONE : View.VISIBLE);
+            SyncStatus.State st = SyncStatus.of(c, m.file);
+            synced.setText(st == SyncStatus.State.DONE ? "☁✓" : st == SyncStatus.State.PENDING ? "↑" : "");
             boolean on = selected.contains(m.id);
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
             check.setText(on ? "✓" : "");

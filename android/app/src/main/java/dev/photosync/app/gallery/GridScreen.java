@@ -77,6 +77,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
     protected void reload() {
         IO.execute(() -> {
             List<MediaRepo.Media> fresh = MediaRepo.load(this);
+            SyncStatus.refresh(this);
             main.post(() -> { all = fresh; loaded = true; show(fresh); });
         });
     }
