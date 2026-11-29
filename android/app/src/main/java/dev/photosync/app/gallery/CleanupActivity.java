@@ -87,7 +87,7 @@ public class CleanupActivity extends Activity {
     private void card(String title, String sub, boolean enabled, View.OnClickListener l) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(Ui.pill(Ui.bar(this), Ui.dp(this, 16)));
+        c.setBackground(enabled ? Ui.pressable(this, Ui.bar(this), Ui.dp(this, 16)) : Ui.pill(Ui.bar(this), Ui.dp(this, 16)));
         c.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 14));
         c.addView(Ui.label(this, title, 17, enabled ? Ui.text(this) : Ui.sub(this), true));
         c.addView(Ui.label(this, sub, 13, Ui.sub(this), false));

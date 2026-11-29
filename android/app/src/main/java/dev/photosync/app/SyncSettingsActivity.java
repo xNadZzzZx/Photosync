@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.widget.*;
 
 import java.io.File;
+import dev.photosync.app.gallery.Ui;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -25,89 +26,114 @@ public class SyncSettingsActivity extends Activity {
     private static final int PICK_FOLDER = 4712;
     private TextView status, log, access, nasResult;
     private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder;
-    private CheckBox mobile, roaming, google, nasOn;
+    private CompoundButton mobile, roaming, google, nasOn;
     private LinearLayout folderList;
     private SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener refresh = (p, k) -> runOnUiThread(this::render);
 
+    private final java.util.List<Runnable> summaries = new java.util.ArrayList<>();
+    private TextView statusIcon;
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        Ui.window(this);
         prefs = Prefs.get(this);
-        int pad = dp(16);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(pad, pad, pad, pad * 2);
+        col.setPadding(dp(16), dp(4), dp(16), dp(32));
+        col.setBackgroundColor(Ui.bg(this));
 
-        TextView title = new TextView(this);
-        title.setText("‹  Sync and settings");
+        TextView title = Ui.label(this, "‹  Sync and settings", 24, Ui.text(this), true);
+        title.setPadding(dp(4), dp(12), 0, dp(12));
         title.setOnClickListener(v -> finish());
-        title.setPadding(0, dp(8), 0, dp(8));
-        title.setTextSize(28);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
-        status = text(col, 15);
 
-        section(col, "File access");
-        access = text(col, 14);
-        button(col, "Allow access to all files", v -> startActivity(new Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))));
+        // ---- status card: the one thing you need to know, and the two buttons you use most
+        LinearLayout top = cardBox(col);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        statusIcon = Ui.label(this, "", 22, Ui.WHITE, true);
+        statusIcon.setGravity(Gravity.CENTER);
+        row.addView(statusIcon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        status = Ui.label(this, "", 14, Ui.text(this), false);
+        status.setPadding(dp(14), 0, 0, 0);
+        status.setLineSpacing(0, 1.15f);
+        row.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(row);
+        LinearLayout btns = new LinearLayout(this);
+        btns.setPadding(0, dp(14), 0, 0);
+        addBtn(btns, Ui.button(this, "⟳  Sync now", true, v -> { save(); SyncWorker.runNow(this, false); toast("Syncing…"); }));
+        addBtn(btns, Ui.button(this, "Preview", false, v -> { save(); SyncWorker.runNow(this, true); toast("Preview: see the log at the bottom"); }));
+        top.addView(btns);
 
-        section(col, "Folders on this phone");
-        text(col, 13).setText("Every folder inside these becomes an album, and is synced as e.g. PhotoSync/DCIM/Camera.");
+        // ---- File access (only nags when it's missing)
+        LinearLayout c = section(col, "📂", "File access", () -> android.os.Environment.isExternalStorageManager()
+                ? "✓ Allowed" : "Needed - tap to allow");
+        access = small(c, "");
+        c.addView(Ui.button(this, "Allow access to all files", true, v -> startActivity(new Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())))), wrap());
+
+        // ---- Folders
+        c = section(col, "🗂", "Folders on this phone", () -> Prefs.folders(this).size() + " folders: "
+                + String.join(", ", Prefs.folders(this).keySet()));
+        small(c, "Every folder inside these becomes an album, and is synced as e.g. PhotoSync/DCIM/Camera.");
         folderList = new LinearLayout(this);
         folderList.setOrientation(LinearLayout.VERTICAL);
-        col.addView(folderList);
-        button(col, "+ Add folder", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER));
+        c.addView(folderList);
+        c.addView(Ui.button(this, "+ Add folder", false, v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER)), wrap());
 
-        section(col, "Google Drive");
-        google = check(col, "Sync with Google Drive", Prefs.googleOn(this));
-        button(col, "Sign in to Google Drive", v -> Auth.signIn(this, this::signedIn));
-        drive = field(col, "Drive folder (same as on the PC)", Prefs.driveFolder(this), false);
+        // ---- Google Drive
+        c = section(col, "☁", "Google Drive", () -> !Prefs.googleOn(this) ? "Off"
+                : prefs.getBoolean("signed_in", false) ? "On · folder " + Prefs.driveFolder(this) : "On · not signed in yet");
+        google = toggle(c, "Sync with Google Drive", Prefs.googleOn(this));
+        drive = field(c, "Drive folder (same as on the PC)", Prefs.driveFolder(this), false);
+        c.addView(Ui.button(this, "Sign in to Google Drive", false, v -> Auth.signIn(this, this::signedIn)), wrap());
 
-        section(col, "Synology NAS");
-        nasOn = check(col, "Sync with my NAS", Prefs.nasOn(this));
-        nasQc = field(col, "QuickConnect ID (the part before .quickconnect.to)", Prefs.nasQc(this), false);
-        nasLan = field(col, "Home address, optional, faster at home (e.g. http://192.168.1.20:5000)", Prefs.nasLan(this), false);
-        nasUser = field(col, "NAS user name", Prefs.nasUser(this), false);
-        nasPw = field(col, "NAS password" + (prefs.getString("nas_pw", "").isEmpty() ? "" : " (saved - leave empty to keep)"), "", true);
-        nasFolder = field(col, "NAS folder (same as on the PC)", Prefs.nasFolder(this), false);
-        nasOtp = field(col, "2-step verification code (only if asked)", "", false);
+        // ---- NAS
+        c = section(col, "🗄", "Synology NAS", () -> !Prefs.nasOn(this) ? "Off"
+                : "On · " + (Prefs.nasQc(this).isEmpty() ? Prefs.nasLan(this) : Prefs.nasQc(this)) + " · " + Prefs.nasFolder(this));
+        nasOn = toggle(c, "Sync with my NAS", Prefs.nasOn(this));
+        nasQc = field(c, "QuickConnect ID (the part before .quickconnect.to)", Prefs.nasQc(this), false);
+        nasLan = field(c, "Home address - optional, faster at home (e.g. http://192.168.1.20:5000)", Prefs.nasLan(this), false);
+        nasUser = field(c, "User name", Prefs.nasUser(this), false);
+        nasPw = field(c, "Password" + (prefs.getString("nas_pw", "").isEmpty() ? "" : " (saved - leave empty to keep)"), "", true);
+        nasFolder = field(c, "NAS folder (same as on the PC)", Prefs.nasFolder(this), false);
+        nasOtp = field(c, "2-step code (only if asked)", "", false);
         nasOtp.setInputType(InputType.TYPE_CLASS_NUMBER);
-        button(col, "Connect to NAS", v -> connectNas());
-        nasResult = text(col, 14);
+        c.addView(Ui.button(this, "Connect to NAS", true, v -> connectNas()), wrap());
+        nasResult = small(c, "");
 
-        section(col, "Background sync");
-        text(col, 13).setText("Background sync always uses Wi-Fi. \"Sync now\" uses any connection.");
-        mobile = check(col, "Also sync over mobile data", prefs.getBoolean("mobile_data", !prefs.getBoolean("wifi_only", true)));
-        roaming = check(col, "Also while roaming abroad (may cost extra)", prefs.getBoolean("roaming", false));
+        // ---- When to sync
+        c = section(col, "⏱", "When to sync", () -> (prefs.getBoolean("enabled", false) ? "Automatic" : "Automatic sync is off")
+                + " · " + (prefs.getBoolean("roaming", false) ? "Wi-Fi, mobile data and roaming"
+                : prefs.getBoolean("mobile_data", false) ? "Wi-Fi and mobile data" : "Wi-Fi only"));
+        small(c, "Syncs by itself after new photos, when you open the app and every 15 minutes. ⟳ Sync now uses any connection.");
+        mobile = toggle(c, "Also over mobile data", prefs.getBoolean("mobile_data", !prefs.getBoolean("wifi_only", true)));
+        roaming = toggle(c, "Also while roaming abroad (may cost extra)", prefs.getBoolean("roaming", false));
         roaming.setEnabled(mobile.isChecked());
-        mobile.setOnCheckedChangeListener((btn, on) -> { roaming.setEnabled(on); if (!on) roaming.setChecked(false); });
-        button(col, "Preview next sync (changes nothing)", v -> { save(); SyncWorker.runNow(this, true); });
-        button(col, "Save and turn on background sync", v -> {
-            save(); SyncWorker.schedule(this); SyncWorker.runNow(this, false);
-            toast("Background sync is on (every 15 minutes)");
+        mobile.setOnCheckedChangeListener((btn, on) -> { roaming.setEnabled(on); if (!on) roaming.setChecked(false); save(); });
+        roaming.setOnCheckedChangeListener((btn, on) -> save());
+        CompoundButton auto = toggle(c, "Sync automatically", prefs.getBoolean("enabled", false));
+        auto.setOnCheckedChangeListener((btn, on) -> {
+            save();
+            if (on) { SyncWorker.schedule(this); SyncWorker.runNow(this, false); toast("Automatic sync is on"); }
+            else { SyncWorker.stop(this); toast("Automatic sync is off"); }
         });
-        button(col, "Sync now", v -> { save(); SyncWorker.runNow(this, false); });
-        button(col, "Allow a large delete once", v -> {
-            prefs.edit().putBoolean("allow_mass_delete_once_google", true)
-                    .putBoolean("allow_mass_delete_once_nas", true).apply();
-            SyncWorker.runNow(this, false);
-        });
-        button(col, "Turn off background sync", v -> { SyncWorker.stop(this); toast("Background sync is off"); });
 
-        section(col, "Sharing");
-        CheckBox strip = check(col, "Remove location from photos I share", prefs.getBoolean("strip_location", true));
-        strip.setOnCheckedChangeListener((btn, on) -> prefs.edit().putBoolean("strip_location", on).apply());
-        text(col, 13).setText("Shared copies of JPEG/PNG/WebP photos are sent without the GPS position. Your own photos keep it.");
+        // ---- Sharing
+        c = section(col, "📤", "Sharing", () -> prefs.getBoolean("strip_location", true) ? "Location removed from shared photos" : "Location kept");
+        CompoundButton strip = toggle(c, "Remove location from photos I share", prefs.getBoolean("strip_location", true));
+        strip.setOnCheckedChangeListener((btn, on) -> { prefs.edit().putBoolean("strip_location", on).apply(); refreshSummaries(); });
+        small(c, "Shared copies are sent without the GPS position. Your own photos keep it.");
 
-        section(col, "People and things");
-        text(col, 13).setText("Finds faces (so you can name people), things like dogs, cars or beaches, and the place a photo "
-                + "was taken, for search in Polish or English. Runs on this device; only the place names are looked up "
-                + "online (by Android, from the photo's position), and the Polish dictionary is downloaded once over Wi-Fi.");
-        CheckBox ai = check(col, "Find people, things and places in my photos", dev.photosync.app.analysis.AnalyzeWorker.on(this));
-        ai.setOnCheckedChangeListener((btn, on) -> dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on));
-        button(col, "Delete all face and search data", v -> new android.app.AlertDialog.Builder(this)
+        // ---- People and things
+        c = section(col, "👤", "People, things and places", () -> dev.photosync.app.analysis.AnalyzeWorker.on(this) ? "On (on this device only)" : "Off");
+        small(c, "Finds faces (so you can name people), things like dogs or beaches, and where a photo was taken, for search in "
+                + "Polish or English. Runs on this device; only place names are looked up online.");
+        CompoundButton ai = toggle(c, "Find people, things and places", dev.photosync.app.analysis.AnalyzeWorker.on(this));
+        ai.setOnCheckedChangeListener((btn, on) -> { dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on); refreshSummaries(); });
+        TextView del = Ui.button(this, "Delete all face and search data", false, v -> new android.app.AlertDialog.Builder(this)
                 .setMessage("Delete everything PhotoSync found (faces, names, things)? Your photos are not touched.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete", (d, w) -> {
@@ -118,14 +144,33 @@ public class SyncSettingsActivity extends Activity {
                     if (f != null) for (java.io.File x : f) x.delete();
                     toast("Deleted");
                 }).show());
+        del.setTextColor(0xFFE5484D);
+        c.addView(del, wrap());
 
-        section(col, "Log");
-        log = text(col, 12);
+        // ---- Advanced
+        c = section(col, "🛠", "Advanced", () -> "Large deletes, log");
+        small(c, "If many photos were deleted at once, sync pauses to be safe. Allow it once if that was you:");
+        c.addView(Ui.button(this, "Allow a large delete once", false, v -> {
+            prefs.edit().putBoolean("allow_mass_delete_once_google", true)
+                    .putBoolean("allow_mass_delete_once_nas", true).apply();
+            SyncWorker.runNow(this, false);
+            toast("Allowed once - syncing");
+        }), wrap());
+        TextView logTitle = Ui.label(this, "Log (newest at the bottom)", 13, Ui.sub(this), true);
+        logTitle.setPadding(0, dp(16), 0, dp(6));
+        c.addView(logTitle);
+        log = Ui.label(this, "", 11, Ui.sub(this), false);
         log.setTypeface(Typeface.MONOSPACE);
         log.setTextIsSelectable(true);
+        log.setPadding(dp(10), dp(10), dp(10), dp(10));
+        log.setBackground(Ui.pill(Ui.dark(this) ? 0xFF0C0C0C : 0xFFF2F2F2, dp(10)));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.addView(log);
+        c.addView(hs);
 
         ScrollView sv = new ScrollView(this);
         sv.setFitsSystemWindows(true);
+        sv.setBackgroundColor(Ui.bg(this));
         sv.addView(col);
         setContentView(sv);
 
@@ -168,6 +213,7 @@ public class SyncSettingsActivity extends Activity {
         m.put(Prefs.nameFor(m, dir), dir);
         Prefs.setFolders(this, m);
         renderFolders();
+        refreshSummaries();
     }
 
     private void renderFolders() {
@@ -176,19 +222,20 @@ public class SyncSettingsActivity extends Activity {
         for (Map.Entry<String, File> e : m.entrySet()) {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            TextView t = new TextView(this);
-            t.setText(e.getKey() + "\n" + e.getValue().getPath().replace(Prefs.storage().getPath(), "Phone"));
-            t.setTextSize(14);
+            row.setPadding(0, dp(6), 0, dp(6));
+            LinearLayout t = new LinearLayout(this);
+            t.setOrientation(LinearLayout.VERTICAL);
+            t.addView(Ui.label(this, e.getKey(), 15, Ui.text(this), true));
+            t.addView(Ui.label(this, e.getValue().getPath().replace(Prefs.storage().getPath(), "Phone"), 12, Ui.sub(this), false));
             row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            Button rm = new Button(this);
-            rm.setText("Remove");
-            rm.setAllCaps(false);
+            TextView rm = Ui.button(this, "Remove", false, null);
             rm.setOnClickListener(v -> {
                 if (m.size() == 1) { toast("Keep at least one folder"); return; }
                 m.remove(e.getKey());
                 Prefs.setFolders(this, m);
                 renderFolders();
                 toast("Removed from sync. Files stay where they are, on the phone and elsewhere.");
+                refreshSummaries();
             });
             row.addView(rm);
             folderList.addView(row);
@@ -253,55 +300,142 @@ public class SyncSettingsActivity extends Activity {
 
     private void render() {
         boolean files = android.os.Environment.isExternalStorageManager();
-        access.setText(files ? "✓ File access allowed" : "Needed so PhotoSync can show, add and delete photos");
-        String s = prefs.getString("status", "Not synced yet");
-        status.setText((prefs.getBoolean("enabled", false) ? "Background sync ON\n" : "Background sync OFF\n") + s
-                + (Prefs.googleOn(this) && !prefs.getBoolean("signed_in", false) ? "\nNot signed in to Google Drive yet" : ""));
-        log.setText(prefs.getString("log", ""));
+        access.setText(files ? "✓ PhotoSync can show, add and delete photos." : "Needed so PhotoSync can show, add and delete photos.");
+        String prog = prefs.getString("progress", "");
+        String st = prefs.getString("status", "Not synced yet");
+        boolean bad = st.contains("failed") || st.contains("paused") || st.contains("needs") || !files;
+        boolean busy = !prog.isEmpty() && System.currentTimeMillis() - prefs.getLong("progress_at", 0) < 15 * 60_000;
+        if (busy) {
+            statusIcon.setText("⟳"); statusIcon.setBackground(Ui.pill(Ui.ACCENT, dp(999)));
+            status.setText(prog);
+        } else {
+            statusIcon.setText(bad ? "!" : "✓");
+            statusIcon.setBackground(Ui.pill(bad ? 0xFFE5484D : Ui.SYNC_GREEN, dp(999)));
+            status.setText((files ? st : "Allow file access below first")
+                    + (prefs.getBoolean("enabled", false) ? "" : "\nAutomatic sync is off")
+                    + (Prefs.googleOn(this) && !prefs.getBoolean("signed_in", false) ? "\nNot signed in to Google Drive yet" : ""));
+        }
+        String l = prefs.getString("log", "");
+        String[] lines = l.split("\n");
+        if (lines.length > 150) l = "… (older lines hidden)\n" + String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 150, lines.length));
+        log.setText(l);
+        refreshSummaries();
     }
+
+    private void refreshSummaries() { for (Runnable r : summaries) r.run(); }
 
     // ------------------------------------------------------------------ tiny UI helpers
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
-    private TextView text(ViewGroup parent, int sp) {
-        TextView t = new TextView(this);
-        t.setTextSize(sp);
-        t.setPadding(0, dp(4), 0, dp(4));
+    interface Summary { String get(); }
+
+    private LinearLayout cardBox(ViewGroup parent) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setBackground(Ui.pill(Ui.card(this), dp(18)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(6), 0, dp(6));
+        parent.addView(c, lp);
+        return c;
+    }
+
+    /** A card with an icon, title and a one-line summary; tap to open the settings inside. */
+    private LinearLayout section(ViewGroup parent, String icon, String name, Summary summary) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.pill(Ui.card(this), dp(18)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(6), 0, dp(6));
+        parent.addView(card, lp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(14), dp(12), dp(16), dp(12));
+        head.setBackground(Ui.pressable(this, 0, dp(18)));
+        TextView ic = Ui.label(this, icon, 18, Ui.text(this), false);
+        ic.setGravity(Gravity.CENTER);
+        ic.setBackground(Ui.pill(Ui.tint(this), dp(12)));
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(40), dp(40));
+        ip.setMargins(0, 0, dp(14), 0);
+        head.addView(ic, ip);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(Ui.label(this, name, 16, Ui.text(this), true));
+        TextView sum = Ui.label(this, "", 13, Ui.sub(this), false);
+        sum.setSingleLine(true);
+        sum.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(sum);
+        head.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView chev = Ui.label(this, "›", 22, Ui.sub(this), false);
+        head.addView(chev);
+        card.addView(head);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), 0, dp(16), dp(16));
+        body.setVisibility(View.GONE);
+        card.addView(body);
+        head.setOnClickListener(v -> {
+            boolean open = body.getVisibility() != View.VISIBLE;
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            chev.setRotation(open ? 90 : 0);
+            if (!open) { save(); refreshSummaries(); }
+        });
+        summaries.add(() -> {
+            String t = summary.get();
+            sum.setText(t);
+            sum.setTextColor(t.contains("Needed") || t.contains("not signed") ? 0xFFE5484D : Ui.sub(this));
+        });
+        return body;
+    }
+
+    private LinearLayout.LayoutParams wrap() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(0, dp(10), 0, 0);
+        return lp;
+    }
+
+    private void addBtn(LinearLayout row, TextView b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.setMargins(row.getChildCount() == 0 ? 0 : dp(10), 0, 0, 0);
+        row.addView(b, lp);
+    }
+
+    private TextView small(ViewGroup parent, String s) {
+        TextView t = Ui.label(this, s, 13, Ui.sub(this), false);
+        t.setPadding(0, dp(6), 0, dp(4));
+        t.setLineSpacing(0, 1.1f);
         parent.addView(t);
         return t;
     }
 
-    private void section(ViewGroup parent, String s) {
-        TextView t = text(parent, 18);
-        t.setText(s);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(22), 0, dp(4));
-    }
-
-    private void button(ViewGroup parent, String label, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        parent.addView(b);
-    }
-
-    private CheckBox check(ViewGroup parent, String label, boolean on) {
-        CheckBox c = new CheckBox(this);
-        c.setText(label);
-        c.setChecked(on);
-        parent.addView(c);
-        return c;
+    private CompoundButton toggle(ViewGroup parent, String label, boolean on) {
+        Switch sw = new Switch(this);
+        sw.setText(label);
+        sw.setTextSize(15);
+        sw.setTextColor(Ui.text(this));
+        sw.setChecked(on);
+        sw.setPadding(0, dp(10), 0, dp(10));
+        parent.addView(sw, new LinearLayout.LayoutParams(-1, -2));
+        return sw;
     }
 
     private EditText field(ViewGroup parent, String label, String value, boolean password) {
-        text(parent, 13).setText(label);
+        TextView l = Ui.label(this, label, 12, Ui.sub(this), false);
+        l.setPadding(dp(2), dp(10), 0, dp(4));
+        parent.addView(l);
         EditText e = new EditText(this);
         e.setInputType(password ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
                 : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setSingleLine(true);
         e.setText(value);
-        parent.addView(e);
+        e.setTextSize(15);
+        e.setTextColor(Ui.text(this));
+        e.setHintTextColor(Ui.sub(this));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackground(Ui.pill(Ui.dark(this) ? 0xFF222222 : 0xFFF0F0F0, dp(10)));
+        parent.addView(e, new LinearLayout.LayoutParams(-1, -2));
         return e;
     }
 

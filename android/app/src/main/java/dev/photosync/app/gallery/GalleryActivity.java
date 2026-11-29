@@ -182,17 +182,38 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
         super.onPause();
     }
 
+    private static final Map<String, String> ICONS = new HashMap<>();
+    static {
+        String[][] m = {{"Pictures", "🖼"}, {"Videos", "🎬"}, {"Favourites", "♥"}, {"Recent", "🕘"}, {"Albums", "📁"},
+                {"People", "👤"}, {"Hidden albums", "🙈"}, {"Hidden", "🙈"}, {"Search", "🔍"}, {"Screenshots", "📱"},
+                {"Locked album", "🔒"}, {"Clean up", "🧹"}, {"Map", "🗺"}, {"Recycle bin", "🗑"}, {"Sync and settings", "⚙"}};
+        for (String[] x : m) ICONS.put(x[0], x[1]);
+    }
+
     private View item(String name, String count, boolean on, View.OnClickListener l) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(Ui.dp(this, 20), Ui.dp(this, 13), Ui.dp(this, 20), Ui.dp(this, 13));
-        if (on) r.setBackground(Ui.pill(Ui.dark(this) ? 0x333E7BFA : 0x223E7BFA, Ui.dp(this, 24)));
+        r.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 16), Ui.dp(this, 11));
+        r.setBackground(Ui.pressable(this, on ? Ui.tint(this) : 0, Ui.dp(this, 24)));
+        String ic = ICONS.get(name);
+        TextView icon = Ui.label(this, ic == null ? "•" : ic, 17, on ? Ui.ACCENT : Ui.text(this), false);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(Ui.pill(on ? Ui.ACCENT & 0x40FFFFFF : (Ui.dark(this) ? 0x14FFFFFF : 0x0F000000), Ui.dp(this, 10)));
+        int is = Ui.dp(this, 34);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(is, is);
+        ip.setMargins(0, 0, Ui.dp(this, 14), 0);
+        r.addView(icon, ip);
         TextView n = Ui.label(this, name, 16, on ? Ui.ACCENT : Ui.text(this), true);
         r.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
-        r.addView(Ui.label(this, count, 13, Ui.sub(this), false));
+        if (!count.isEmpty()) {
+            TextView cnt = Ui.label(this, count, 12, on ? Ui.ACCENT : Ui.sub(this), true);
+            cnt.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2));
+            cnt.setBackground(Ui.pill(Ui.dark(this) ? 0x14FFFFFF : 0x0F000000, Ui.dp(this, 999)));
+            r.addView(cnt);
+        }
         r.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
+        lp.setMargins(Ui.dp(this, 8), Ui.dp(this, 1), Ui.dp(this, 8), Ui.dp(this, 1));
         r.setLayoutParams(lp);
         return r;
     }

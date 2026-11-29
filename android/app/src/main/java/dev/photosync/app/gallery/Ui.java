@@ -54,9 +54,34 @@ public final class Ui {
         int p = dp(c, 12);
         t.setPadding(p, p, p, p);
         t.setOnClickListener(l);
-        t.setBackgroundResource(android.R.drawable.list_selector_background);
+        t.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ripple(c)), null, null));   // round press glow
         return t;
     }
+
+    public static int ripple(Context c) { return dark(c) ? 0x40FFFFFF : 0x26000000; }
+
+    /** Background that shows it can be pressed: a fill (may be transparent) with a ripple, rounded. */
+    public static android.graphics.drawable.Drawable pressable(Context c, int fill, float radiusPx) {
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ripple(c)),
+                pill(fill, radiusPx), pill(0xFFFFFFFF, radiusPx));
+    }
+
+    /** Soft accent tint (selected items, secondary buttons). */
+    public static int tint(Context c) { return dark(c) ? 0x333E7BFA : 0x1F3E7BFA; }
+
+    /** A real-looking button: filled accent (primary) or tinted (secondary). */
+    public static TextView button(Context c, String s, boolean primary, View.OnClickListener l) {
+        TextView t = label(c, s, 15, primary ? WHITE : ACCENT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(c, 18), dp(c, 11), dp(c, 18), dp(c, 11));
+        t.setBackground(pressable(c, primary ? ACCENT : tint(c), dp(c, 999)));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    /** A rounded card surface. */
+    public static int card(Context c) { return dark(c) ? 0xFF161616 : 0xFFFFFFFF; }
 
     /** Large title + a row of actions on the right. */
     public static LinearLayout topBar(Context c, TextView title) {
