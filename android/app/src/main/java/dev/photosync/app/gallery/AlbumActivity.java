@@ -45,7 +45,14 @@ public class AlbumActivity extends GridScreen {
             pm.getMenu().add(0, 1, 0, "Sort pictures…");
             pm.getMenu().add(0, 2, 1, "Group by…");
             pm.getMenu().add(0, 3, 2, "View size…");
+            pm.getMenu().add(0, 4, 3, "Colour and icon…");
             pm.setOnMenuItemClickListener(it -> {
+                if (it.getItemId() == 4) {
+                    MediaRepo.Album al = new MediaRepo.Album(dir, false);
+                    al.items.addAll(grid.items());
+                    AlbumStyle.edit(this, al, () -> show(all));
+                    return true;
+                }
                 String[] opts = it.getItemId() == 1 ? Library.PHOTO_SORTS : it.getItemId() == 2 ? Library.GROUPS : GalleryGrid.SIZE_NAMES;
                 int cur = it.getItemId() == 1 ? Library.photoSort(this) : it.getItemId() == 2 ? Library.group(this) : grid.size();
                 new android.app.AlertDialog.Builder(this).setTitle(it.getTitle())

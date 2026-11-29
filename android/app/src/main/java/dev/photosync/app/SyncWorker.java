@@ -236,6 +236,9 @@ public class SyncWorker extends Worker {
                         done[1] += b == null ? 0 : b;
                     });
             counts.remove("record"); counts.remove("forget");
+            if (nas != null) {
+                try { nas.saveIndex(); } catch (Exception e) { log(c, label + ": couldn't save the shared file list (" + e.getMessage() + ")"); }
+            }
             if (online > 0) counts.put("online", online);
             if (!counts.containsKey("errors")) okRemotes.put(name, remote);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")

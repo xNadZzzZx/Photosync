@@ -132,11 +132,16 @@ public class ViewerActivity extends Activity {
             pm.getMenu().add(0, 12, 6, "Move to Locked album");
         }
         if (m.cloud()) pm.getMenu().add(0, 13, 0, "⬇ Keep on this device");
+        if (!m.video && !m.cloud()) pm.getMenu().add(0, 14, 9, "Use as album icon");
         pm.setOnMenuItemClickListener(it -> {
             int id = it.getItemId();
             if (m.cloud() && (id == 2 || id == 3 || id == 4 || id == 6 || id == 7 || id == 8 || id == 10 || id == 12)) { needsFile(m); return true; }
             switch (id) {
                 case 13: keepOnDevice(); break;
+                case 14:
+                    AlbumStyle.useAsIcon(this, m);
+                    Toast.makeText(this, "Now the icon of " + m.file.getParentFile().getName(), Toast.LENGTH_SHORT).show();
+                    break;
                 case 1: details(); break;
                 case 2: case 3:
                     if (Actions.rotate(this, m, it.getItemId() == 3)) {

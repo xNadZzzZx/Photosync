@@ -141,22 +141,32 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("phone"), {"download": 1})
 
     def test_nas_forgets_md5_task(self):
-        """Error 599 (NAS lost the MD5 task): retried, then the upload is confirmed by size."""
+        """Error 599 (NAS lost the MD5 task): retried, then the file is read instead; sync goes on."""
         self.write("tab", "DCIM/a.jpg", b"A" * 1000)
-        F.CFG["MD5_599"] = 1                      # one hiccup: retry gets it
-        self.assertEqual(self.sync("tab").get("upload"), 1)
         self.write("tab", "DCIM/b.jpg", b"B" * 1000)
-        F.CFG["MD5_599"] = 99                     # NAS never answers: local MD5 + size check
-        self.assertEqual(self.sync("tab").get("upload"), 1)
-        F.CFG["MD5_599"] = 0
-        self.assertGreater(F.CFG["stops"], 0)     # finished tasks are tidied away
-        self.assertEqual(self.sync("tab"), {})    # nothing left to do, no re-uploads
+        self.assertEqual(self.sync("tab").get("upload"), 2)
+        self.assertEqual(F.CFG["md5_tasks"], 0)           # uploads are confirmed by size, no NAS MD5 needed
+        F.FILES.pop("/photo/PhotoSync/.photosync-index.json")   # no shared list: the slow way
+        F.CFG["MD5_599"] = 1                                # one hiccup: retry gets it
         self.assertEqual(self.sync("pc"), {"download": 2})
-        # a new device lists a NAS whose MD5s never come back: files are read instead, sync goes on
-        F.CFG["MD5_599"] = 10**6
+        self.assertGreater(F.CFG["stops"], 0)               # finished tasks are tidied away
+        F.FILES.pop("/photo/PhotoSync/.photosync-index.json", None)
+        F.CFG["MD5_599"] = 10**6                            # NAS never answers: files are read instead
         self.write("phone", "DCIM/c.jpg", b"C" * 500)
         self.assertEqual(self.sync("phone"), {"download": 2, "upload": 1})
         F.CFG["MD5_599"] = 0
+        self.assertEqual(self.sync("tab"), {"download": 1})
+
+    def test_new_device_uses_shared_list(self):
+        """A new device takes the MD5s from the list the others wrote: no NAS MD5 tasks at all."""
+        for i in range(5):
+            self.write("tab", f"DCIM/{i}.jpg", bytes([i]) * 300)
+        self.assertEqual(self.sync("tab").get("upload"), 5)
+        self.assertIn("/photo/PhotoSync/.photosync-index.json", F.FILES)
+        F.CFG["md5_tasks"] = 0
+        self.assertEqual(self.sync("phone"), {"download": 5})
+        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.assertEqual(self.files("phone"), {f"DCIM/{i}.jpg" for i in range(5)})
 
     def test_google_and_nas_together(self):
         drive = FakeDrive()
@@ -173,7 +183,7 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.files("pc"), {"Camera/1.jpg", "Camera/2.jpg", "Camera/3.jpg"})
         self.assertEqual(self.files("phone"), self.files("pc"))
         self.assertEqual(set(drive.files), self.files("pc"))
-        self.assertEqual({p for p in F.FILES if "#recycle" not in p},
+        self.assertEqual({p for p in F.FILES if "#recycle" not in p and ".photosync-index" not in p},
                          {"/photo/PhotoSync/" + f for f in self.files("pc")})
         # deleted on the phone: gone everywhere, and it does not come back
         root, _ = self.dev("phone")

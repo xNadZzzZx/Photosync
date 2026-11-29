@@ -90,6 +90,7 @@ public class AlbumGrid {
         class H extends RecyclerView.ViewHolder {
             final ImageView cover;
             final TextView name, count;
+            final GalleryGrid.SquareFrame sq;
             MediaRepo.Album album;
             H(LinearLayout v) {
                 super(v);
@@ -97,7 +98,7 @@ public class AlbumGrid {
                 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 cover.setBackgroundColor(Ui.placeholder(c));
                 Ui.round(cover, 10);
-                GalleryGrid.SquareFrame sq = new GalleryGrid.SquareFrame(c);
+                sq = new GalleryGrid.SquareFrame(c);
                 sq.addView(cover, new FrameLayout.LayoutParams(-1, -1));
                 v.addView(sq);
                 name = Ui.label(c, "", 13, Ui.text(c), true);
@@ -127,12 +128,19 @@ public class AlbumGrid {
             MediaRepo.Album a = albums.get(pos);
             h.album = a;
             boolean small = sizeIdx >= 4;
-            h.name.setText(a.name);
+            AlbumStyle st = AlbumStyle.of(c, a.dir);
+            h.name.setText(st != null && !st.emoji.isEmpty() ? st.emoji + "  " + a.name : a.name);
+            h.name.setTextColor(st != null && st.color != 0 ? st.color : Ui.text(c));
+            int ring = st != null && st.color != 0 ? Ui.dp(c, 3) : 0;            // coloured frame round the cover
+            h.sq.setPadding(ring, ring, ring, ring);
+            h.sq.setBackground(ring > 0 ? Ui.pill(st.color, Ui.dp(c, 13)) : null);
             h.name.setTextSize(small ? 11 : 13);
             h.count.setTextSize(small ? 10 : 11);
             h.count.setText(a.items.size() + (a.sdCard ? "  ·  SD card" : ""));
             int px = Math.max(160, Math.min(480, Math.max(view.getWidth(), 1) / lm.getSpanCount()));
-            if (a.cover() != null) Thumbs.load(c, h.cover, a.cover(), px);
+            if (st != null && !st.cover.isEmpty() && new java.io.File(st.cover).exists())
+                Thumbs.loadFile(h.cover, new java.io.File(st.cover), false, px);     // your chosen picture
+            else if (a.cover() != null) Thumbs.load(c, h.cover, a.cover(), px);
         }
 
         @Override public int getItemCount() { return albums.size(); }

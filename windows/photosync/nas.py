@@ -199,6 +199,10 @@ class Nas:
     def logout(self):
         if self.sid:
             try:
+                self.save_index()
+            except Exception:
+                pass
+            try:
                 self._raw("SYNO.API.Auth", "logout", {"session": "FileStation"})
             except Exception:
                 pass
@@ -285,14 +289,18 @@ class Nas:
     def md5_of(self, nas_path, fallback=None, tries=3):
         """MD5 worked out by the NAS. If the NAS keeps losing the task (error 599), use fallback()
         or, without one, download the file and work it out here."""
-        for i in range(tries):
+        for i in range(tries if getattr(self, "_lost599", 0) < 3 else 0):
             try:
-                return self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
+                m = self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
+                self._lost599 = 0
+                return m
             except NasError as e:
                 if e.code != 599:
                     raise
                 if i < tries - 1:
                     time.sleep(1 + i)
+                else:
+                    self._lost599 = getattr(self, "_lost599", 0) + 1
         return fallback() if fallback else self._md5_by_download(nas_path)
 
     def _md5_by_download(self, nas_path):
@@ -337,11 +345,24 @@ class Nas:
                     a = f.get("additional", {})
                     found.append((rel, int(a.get("size", 0)), int(a.get("time", {}).get("mtime", 0))))
         md5s = {}
+        idx = None
         for x in found:
             m = self.state.remote_md5(*x) if self.state else None
+            if not m:
+                if idx is None:
+                    idx = self._load_index()        # only fetched when something is unknown
+                k = idx.get(x[0])
+                if k and len(k) >= 3 and str(k[0]) == str(x[1]) and str(k[1]) == str(x[2]):
+                    m = k[2]
+                    if self.state:
+                        self.state.cache_remote_md5(*x, m)
             if m:
                 md5s[x] = m
+        if idx is not None and self.state:
+            self.state.commit()
         todo = [x for x in found if x not in md5s]
+        if todo or not Nas._wrote_index:
+            self._index_changed = True
         if todo:
             for x in todo:                      # one at a time: parallel MD5 tasks make DSM lose some (599)
                 m = self.md5_of(self._abs(x[0]))
@@ -362,6 +383,21 @@ class Nas:
     def upload(self, local_path, rel, mtime) -> Entry:
         nas_path = self._abs(rel)
         nas_dir, name = nas_path.rsplit("/", 1)
+        size = os.path.getsize(local_path)
+        self._raw_upload(local_path, nas_dir, name, mtime)
+        nsize, nmtime = self._info(nas_path)
+        # the upload succeeded; same size = same file (NAS MD5 tasks are slow and DSM sometimes loses them)
+        if nsize != size:
+            raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
+        md5 = _local_md5(local_path)
+        if self.state:
+            self.state.cache_remote_md5(rel, nsize, nmtime, md5)
+        e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
+        self.entries[rel] = e
+        self._index_changed = True
+        return e
+
+    def _raw_upload(self, local_path, nas_dir, name, mtime):
         fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true"}
         if mtime:
             fields["mtime"] = str(int(mtime * 1000))
@@ -392,20 +428,41 @@ class Nas:
             code = res.get("error", {}).get("code")
             if code in SESSION_LOST:
                 self._login()
-                return self.upload(local_path, rel, mtime)
+                return self._raw_upload(local_path, nas_dir, name, mtime)
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
-        nsize, nmtime = self._info(nas_path)
 
-        def same_size_local():                   # NAS won't say; upload succeeded, so check size and use ours
-            if nsize != size:
-                raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
-            return _local_md5(local_path)
-        md5 = self.md5_of(nas_path, fallback=same_size_local)    # verify what the NAS actually stored
-        if self.state:
-            self.state.cache_remote_md5(rel, nsize, nmtime, md5)
-        e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
-        self.entries[rel] = e
-        return e
+    # ------------------------------------------------------------------ shared fingerprint list
+    INDEX = ".photosync-index.json"
+    _index_changed = False
+    _wrote_index = False
+
+    def _load_index(self):
+        """Size, time and MD5 of every file, written by the devices after each sync (empty if missing)."""
+        try:
+            r = self._raw("SYNO.FileStation.Download", "download",
+                          {"path": json.dumps([self._abs(self.INDEX)]), "mode": "download"}, raw=True, timeout=120)
+            with r:
+                if "json" in (r.headers.get("Content-Type") or ""):
+                    return {}
+                return json.load(r).get("files", {}) or {}
+        except Exception:
+            return {}
+
+    def save_index(self):
+        """Writes the fingerprint list so a new device needn't ask the NAS for every MD5."""
+        if not self._index_changed or not self.entries:
+            return
+        files = {rel: [str(e.size), str(int(e.mtime)), e.md5] for rel, e in self.entries.items() if e.md5}
+        import tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "by": socket.gethostname(), "files": files}, f)
+            self._raw_upload(tmp, self.folder, self.INDEX, 0)
+            self._index_changed = False
+            Nas._wrote_index = True
+        finally:
+            os.unlink(tmp)
 
     def download(self, entry: Entry, tmp_path):
         r = self._raw("SYNO.FileStation.Download", "download",
@@ -423,12 +480,14 @@ class Nas:
 
     def trash(self, rel):
         e = self.entries.pop(rel)
+        self._index_changed = True
         self._task("SYNO.FileStation.Delete", {"path": json.dumps([e.id]), "recursive": "false"})
         if self.state:
             self.state.forget_remote(rel)
 
     def move(self, src, dst):
         e = self.entries[src]
+        self._index_changed = True
         src_dir, src_name = e.id.rsplit("/", 1)
         dst_path = self._abs(dst)
         dst_dir, dst_name = dst_path.rsplit("/", 1)

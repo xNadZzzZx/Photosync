@@ -571,7 +571,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     @Override public void albumMenu(MediaRepo.Album a) {
         boolean hidden = Library.isHidden(this, a.dir);
-        String[] opts = {"Open", "Rename album", hidden ? "Show album again" : "Hide album", "Delete album (to Recycle bin)"};
+        String[] opts = {"Open", "Rename album", hidden ? "Show album again" : "Hide album", "Delete album (to Recycle bin)",
+                "Colour and icon…"};
         new AlertDialog.Builder(this).setTitle(a.name).setItems(opts, (d, w) -> {
             switch (w) {
                 case 0: openAlbum(a); break;
@@ -583,6 +584,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
                     render();
                     break;
                 case 3: Actions.deleteAlbum(this, a, this::reload); break;
+                case 4: AlbumStyle.edit(this, a, this::render); break;
             }
         }).show();
     }

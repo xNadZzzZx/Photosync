@@ -215,6 +215,8 @@ public class GalleryGrid {
     private class Cell extends RecyclerView.ViewHolder {
         final ImageView img;
         final TextView badge, check, album, synced;
+        final FrameLayout albumBox;
+        final ImageView albumImg;
         MediaRepo.Media m;
 
         Cell(SquareFrame f) {
@@ -230,13 +232,16 @@ public class GalleryGrid {
             FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
             bp.setMargins(0, 0, Ui.dp(c, 6), Ui.dp(c, 4));
             f.addView(badge, bp);
-            album = Ui.label(c, "▣", 12, Ui.WHITE, true);     // "this photo is in an album, not Camera"
+            albumBox = new FrameLayout(c);                  // "this photo is in an album": its colour / emoji / picture
+            albumImg = new ImageView(c);
+            albumBox.addView(albumImg, new FrameLayout.LayoutParams(-1, -1));
+            album = Ui.label(c, "▣", 12, Ui.WHITE, true);
             album.setGravity(Gravity.CENTER);
-            album.setBackground(Ui.pill(0x88000000, Ui.dp(c, 6)));
-            int as = Ui.dp(c, 20);
+            albumBox.addView(album, new FrameLayout.LayoutParams(-1, -1));
+            int as = Ui.dp(c, 22);
             FrameLayout.LayoutParams ap = new FrameLayout.LayoutParams(as, as, Gravity.END | Gravity.TOP);
             ap.setMargins(0, Ui.dp(c, 5), Ui.dp(c, 5), 0);
-            f.addView(album, ap);
+            f.addView(albumBox, ap);
             synced = Ui.label(c, "", 11, Ui.WHITE, true);   // green ✓ = saved in the cloud, grey ↑ = waiting
             synced.setGravity(Gravity.CENTER);
             int ss = Ui.dp(c, 18);
@@ -265,7 +270,11 @@ public class GalleryGrid {
             int px = Math.max(160, Math.max(view.getWidth(), 1) / lm.getSpanCount());
             Thumbs.load(c, img, m, Math.min(px, 480));
             badge.setText(m.video ? "▶ " + Ui.duration(m.duration) : "");
-            album.setVisibility(inCamera(m) ? View.GONE : View.VISIBLE);
+            if (inCamera(m)) albumBox.setVisibility(View.GONE);
+            else {
+                albumBox.setVisibility(View.VISIBLE);
+                AlbumStyle.paintBadge(c, albumBox, albumImg, album, AlbumStyle.of(c, m.file.getParentFile()), Ui.dp(c, 22));
+            }
             SyncStatus.State st = SyncStatus.of(c, m.file);
             if (m.cloud()) Ui.cloudBadge(synced); else Ui.syncBadge(synced, st);
             boolean on = selected.contains(m.id);

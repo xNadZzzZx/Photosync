@@ -45,6 +45,10 @@ If Drive ever leaves out a file's SHA-256, that one file is compared by MD5 inst
 Drive always provides. Hashing only happens for new or changed files. Unchanged files are
 recognised by size and date from a cache.
 
+## Speed: the shared file list
+
+After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
+
 ## Safety nets
 
 - Nothing is erased outright. On the NAS, deleted files go to the shared folder's **Recycle Bin**
@@ -211,6 +215,10 @@ On the phone: about 30 seconds after a new photo or video appears, when you open
 Sync and settings → **On this device** → *Keep*: Everything (default), last year, last 3 months, last 30 days, or nothing. Photos outside that time **that are already safely on every place you sync with** are removed from the device after a sync; a small preview stays, so they still show in the gallery with a blue **☁** badge. On a new device, older photos from the NAS are never downloaded at all: they arrive online-only with the NAS's own preview. Opening one downloads it on the fly (kept in the cache, which Android clears when space is short). Tap **☁ Online only · Keep on device** in the viewer to put it back for good; set *Keep* back to Everything to bring them all back. Deleting an online-only photo deletes it on the NAS / Drive at the next sync (into their Recycle Bin); moving it to another album moves it there too. Editing, rotating or renaming needs it on the device first. The setting is per device; the PC always keeps everything. The Locked album always stays on the device.
 
 The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
+
+### Album colour and icon
+
+Hold an album → **Colour and icon…** (or ⋮ inside the album): pick a colour, an emoji, or one of its pictures as the icon. The album tile gets the coloured frame and emoji, and every picture in that album shows the icon in its top-right badge, so you can tell in Pictures where each photo lives. In the viewer, ⋮ → *Use as album icon* does it in one tap. Kept on this device.
 
 ### Picture size and Recycle bin
 

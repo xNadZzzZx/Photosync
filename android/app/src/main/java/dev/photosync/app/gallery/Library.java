@@ -35,6 +35,7 @@ public final class Library {
     }
 
     public static void movedDir(Context c, File from, File to) {
+        AlbumStyle.moved(c, from, to);
         String a = from.getPath() + "/";
         File[] kids = to.listFiles();
         if (kids != null) for (File k : kids)

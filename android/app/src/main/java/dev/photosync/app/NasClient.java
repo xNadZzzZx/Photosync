@@ -376,12 +376,17 @@ public class NasClient implements Sync.Remote {
 
     /** MD5 worked out by the NAS. If the NAS keeps losing the task (error 599), use the fallback
      *  or, without one, download the file and work it out here. */
+    private int lost599;          // NAS MD5 tasks lost in a row: after 3, stop asking it this session
+
     String md5Of(String nasPath, Md5Fallback fallback) throws IOException {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 3 && lost599 < 3; i++) {
             try {
-                return task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
+                String m = task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
+                lost599 = 0;
+                return m;
             } catch (NasException e) {
                 if (e.code != 599) throw e;
+                if (i == 2) lost599++;
                 if (i < 2) try { Thread.sleep(1000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
             }
         }
@@ -449,10 +454,21 @@ public class NasClient implements Sync.Remote {
         }
         Map<String, String> md5s = new HashMap<>();
         List<Object[]> todo = new ArrayList<>();
+        Map<String, String[]> idx = null;
         for (Object[] x : found) {
-            String m = cache == null ? null : cache.remoteMd5((String) x[0], (Long) x[1], (Long) x[2]);
-            if (m != null) md5s.put((String) x[0], m); else todo.add(x);
+            String rel = (String) x[0];
+            String m = cache == null ? null : cache.remoteMd5(rel, (Long) x[1], (Long) x[2]);
+            if (m == null) {
+                if (idx == null) idx = loadIndex();                      // only fetched when something is unknown
+                String[] k = idx.get(rel);
+                if (k != null && k[0].equals(String.valueOf(x[1])) && k[1].equals(String.valueOf(x[2]))) {
+                    m = k[2];
+                    if (cache != null) cache.cacheRemoteMd5(rel, (Long) x[1], (Long) x[2], m);
+                }
+            }
+            if (m != null) md5s.put(rel, m); else todo.add(x);
         }
+        if (!todo.isEmpty() || !wroteIndex) indexChanged = true;     // keep the shared list complete
         int checked = 0;
         for (Object[] x : todo) {                    // one at a time: parallel MD5 tasks make DSM lose some (599)
             if (listProgress != null) listProgress.at(checked++, todo.size());
@@ -473,7 +489,20 @@ public class NasClient implements Sync.Remote {
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
         String nasPath = abs(rel);
         int i = nasPath.lastIndexOf('/');
-        String dir = nasPath.substring(0, i), name = nasPath.substring(i + 1);
+        rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs);
+        long[] si = info(nasPath);
+        // the upload succeeded; same size = same file (asking the NAS for an MD5 is slow and it sometimes loses the task)
+        if (si[0] != file.length())
+            throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
+        String md5 = localMd5(file);
+        if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
+        Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
+        entries.put(rel, e);
+        indexChanged = true;
+        return e;
+    }
+
+    private void rawUpload(File file, String dir, String name, long mtimeMs) throws IOException {
         Map<String, String> fields = form("SYNO.FileStation.Upload", "upload",
                 p("path", dir, "create_parents", "true", "overwrite", "true"));
         fields.remove("_sid");
@@ -505,19 +534,59 @@ public class NasClient implements Sync.Remote {
         finally { c.disconnect(); }
         if (!res.optBoolean("success", false)) {
             int code = errorCode(res);
-            if (SESSION_LOST.contains(code)) { login(); return upload(file, rel, mtimeMs); }
+            if (SESSION_LOST.contains(code)) { login(); rawUpload(file, dir, name, mtimeMs); return; }
             throw new NasException("Upload to NAS failed (" + code + ")", code);
         }
-        long[] si = info(nasPath);
-        String md5 = md5Of(nasPath, () -> {           // verify what the NAS actually stored
-            if (si[0] != file.length())               // NAS won't say: upload succeeded, so check size, use ours
-                throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
-            return localMd5(file);
-        });
-        if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
-        Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
-        entries.put(rel, e);
-        return e;
+    }
+
+    // ------------------------------------------------------------------ shared fingerprint list
+    /**
+     * A hidden file in the NAS folder listing every file's size, time and MD5, written by each device
+     * after a sync. A new device reads it instead of asking the NAS for 1000s of MD5s (slow, and DSM
+     * sometimes loses those tasks). Entries are only trusted when size and time still match.
+     */
+    static final String INDEX = ".photosync-index.json";
+    private boolean indexChanged;
+    private static boolean wroteIndex;      // written at least once since the app started
+
+    private Map<String, String[]> loadIndex() {
+        Map<String, String[]> m = new HashMap<>();
+        try {
+            HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(abs(INDEX)), "mode", "download"), 120000);
+            try {
+                String ct = h.getContentType();
+                if (ct != null && ct.contains("json")) return m;          // not there yet
+                JSONObject files = new JSONObject(readAll(h.getInputStream())).optJSONObject("files");
+                if (files == null) return m;
+                for (Iterator<String> it = files.keys(); it.hasNext(); ) {
+                    String rel = it.next();
+                    JSONArray a = files.optJSONArray(rel);
+                    if (a != null && a.length() >= 3) m.put(rel, new String[]{a.optString(0), a.optString(1), a.optString(2)});
+                }
+            } finally { h.disconnect(); }
+        } catch (Exception ignored) { /* no list: work it out the slow way */ }
+        return m;
+    }
+
+    /** Writes the fingerprint list (call after a sync). */
+    public void saveIndex() throws IOException {
+        if (!indexChanged || entries.isEmpty()) return;
+        JSONObject files = new JSONObject();
+        try {
+            for (Map.Entry<String, Sync.Entry> e : entries.entrySet()) {
+                Sync.Entry x = e.getValue();
+                if (x.md5 == null) continue;
+                files.put(e.getKey(), new JSONArray().put(String.valueOf(x.size)).put(String.valueOf(x.mtimeMs / 1000)).put(x.md5));
+            }
+            JSONObject root = new JSONObject().put("v", 1).put("by", DEVICE_NAME).put("files", files);
+            File tmp = File.createTempFile("photosync-index", ".json");
+            try {
+                try (OutputStream o = new FileOutputStream(tmp)) { o.write(root.toString().getBytes(StandardCharsets.UTF_8)); }
+                rawUpload(tmp, folder, INDEX, 0);
+                indexChanged = false;
+                wroteIndex = true;
+            } finally { tmp.delete(); }
+        } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
     @Override public void download(Sync.Entry e, File dest) throws IOException {
@@ -534,6 +603,7 @@ public class NasClient implements Sync.Remote {
 
     @Override public void trash(String path) throws IOException {
         Sync.Entry e = entries.remove(path);
+        indexChanged = true;
         task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
         if (cache != null) cache.forgetRemote(path);
     }
@@ -557,6 +627,7 @@ public class NasClient implements Sync.Remote {
         long[] si = info(dstPath);
         if (cache != null) { cache.forgetRemote(src); cache.cacheRemoteMd5(dst, si[0], si[1], e.md5); }
         entries.remove(src);
+        indexChanged = true;
         entries.put(dst, new Sync.Entry(e.hash, si[0], si[1] * 1000, dstPath, e.md5));
     }
 
