@@ -495,6 +495,19 @@ public class NasClient implements Sync.Remote {
 
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
+    /** Names of the folders directly inside the sync folder (for FoneSync: every device gets all of them). */
+    public List<String> topFolders() throws IOException {
+        if (sid == null) connect();
+        List<String> out = new ArrayList<>();
+        try {
+            for (JSONObject f : listDir(folder)) {
+                String n = f.optString("name");
+                if (f.optBoolean("isdir", false) && !n.startsWith(".") && !n.startsWith("#") && !n.startsWith("@")) out.add(n);
+            }
+        } catch (NasException e) { if (e.code != 408) throw e; }
+        return out;
+    }
+
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
         String nasPath = abs(rel);
         int i = nasPath.lastIndexOf('/');

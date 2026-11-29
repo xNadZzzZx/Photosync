@@ -54,7 +54,7 @@ After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in
 Besides photos, PhotoSync can keep **whole folders of any files** (Download, Documents, ESign, …) the same on the phone, the NAS and the PC, checked by fingerprint (SHA-256 / MD5) exactly like the photos, two-way, with the same safety nets (Recycle bins, shared file list, deleted-file notes, mass-delete pause).
 
 1. In DSM create a shared folder **FoneSync** and give your NAS user (e.g. xPhotox) read/write.
-2. Phone: Sync and settings → **FoneSync** → turn it on → **+ Add folder** for each folder (e.g. Download, Documents). Each appears on the NAS as *FoneSync/Download*, *FoneSync/Documents*. It uses the NAS settings of the NAS card.
+2. Phone: Sync and settings → **FoneSync** → turn on **FoneSync on** → **+ Add folders** and tick the folders (e.g. Download, Documents - Download works too, even though Android's own picker refuses it). With **Same folders on every device** (on by default), every other phone or tablet automatically gets each folder that's in FoneSync on the NAS (created in its internal storage with the same name); a folder you remove on a device stays removed there. Each appears on the NAS as *FoneSync/Download*, *FoneSync/Documents*. It uses the NAS settings of the NAS card.
 3. PC (optional): Settings → answer yes to FoneSync, pick a PC folder (default *FoneSync* in your user folder). The phone folders appear inside it.
 
 Where to: the NAS (default), and optionally **Google Drive** (phone and PC: folder *FoneSync* there) and **Proton Drive** (PC, or the NAS itself - the phone can't talk to Proton directly yet, so phone folders reach Proton through the PC or NAS). Each place keeps its own sync history, separate from the photos.

@@ -100,7 +100,7 @@ public class SyncSettingsActivity extends Activity {
                 + "your NAS and the PC, checked by fingerprint like the photos. On the NAS each folder goes into the "
                 + "FoneSync shared folder, e.g. FoneSync/Download. Uses the NAS settings below; make the shared folder "
                 + "in DSM first and give your NAS user read/write.");
-        CompoundButton filesOnSw = toggle(c, "Sync these folders with the NAS", Prefs.filesOn(this));
+        CompoundButton filesOnSw = toggle(c, "FoneSync on", Prefs.filesOn(this));
         filesOnSw.setOnCheckedChangeListener((btn, on) -> {
             prefs.edit().putBoolean("files_on", on).apply();
             refreshSummaries();
@@ -109,6 +109,9 @@ public class SyncSettingsActivity extends Activity {
         CompoundButton fNas = toggle(c, "With the NAS", prefs.getBoolean("files_nas", true));
         fNas.setOnCheckedChangeListener((btn, on) -> { prefs.edit().putBoolean("files_nas", on).apply(); refreshSummaries(); });
         filesNas = field(c, "NAS shared folder", Prefs.filesNasFolder(this), false);
+        CompoundButton fAll = toggle(c, "Same folders on every device (add each folder that's in FoneSync on the NAS)",
+                prefs.getBoolean("files_all", true));
+        fAll.setOnCheckedChangeListener((btn, on) -> prefs.edit().putBoolean("files_all", on).apply());
         CompoundButton fDrive = toggle(c, "With Google Drive too (folder \"" + Prefs.filesDriveFolder(this) + "\")", Prefs.filesDriveOn(this));
         fDrive.setOnCheckedChangeListener((btn, on) -> {
             prefs.edit().putBoolean("files_drive", on).apply();
@@ -120,7 +123,7 @@ public class SyncSettingsActivity extends Activity {
         fileFolderList = new LinearLayout(this);
         fileFolderList.setOrientation(LinearLayout.VERTICAL);
         c.addView(fileFolderList);
-        c.addView(Ui.button(this, "+ Add folder", false, v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FILE_FOLDER)), wrap());
+        c.addView(Ui.button(this, "+ Add folders", false, v -> pickFileFolders()), wrap());
 
         // ---- Google Drive
         c = section(col, "☁", "Google Drive", () -> !Prefs.googleOn(this) ? "Off"
@@ -298,6 +301,46 @@ public class SyncSettingsActivity extends Activity {
         return false;
     }
 
+    /** Our own folder list (Android's picker refuses Download; PhotoSync has file access anyway). */
+    private void pickFileFolders() {
+        File[] top = Prefs.storage().listFiles();
+        List<File> dirs = new ArrayList<>();
+        if (top != null) for (File f : top) {
+            String n = f.getName();
+            if (!f.isDirectory() || n.startsWith(".") || n.equals("Android") || n.startsWith("PhotoSync-")
+                    || n.equals("FoneSync-Trash") || overlaps(f)) continue;
+            dirs.add(f);
+        }
+        java.util.Collections.sort(dirs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        String[] names = new String[dirs.size()];
+        boolean[] on = new boolean[dirs.size()];
+        for (int i = 0; i < names.length; i++) {
+            String[] k = dirs.get(i).list();
+            names[i] = dirs.get(i).getName() + "   (" + (k == null ? 0 : k.length) + ")";
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Folders to keep the same everywhere")
+                .setMultiChoiceItems(names, on, (d, w, checked) -> on[w] = checked)
+                .setNeutralButton("Other folder…", (d, w) -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FILE_FOLDER))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Add", (d, w) -> {
+                    for (int i = 0; i < on.length; i++) if (on[i]) addFileDir(dirs.get(i), false);
+                    renderFileFolders();
+                    refreshSummaries();
+                    if (Prefs.filesOn(this)) SyncWorker.runNow(this, false);
+                    else toast("Turn on \"FoneSync on\" to start syncing");
+                }).show();
+    }
+
+    private void addFileDir(File dir, boolean single) {
+        if (overlaps(dir)) { if (single) toast("That folder is already synced (photos or FoneSync), or inside one that is"); return; }
+        LinkedHashMap<String, File> m = Prefs.fileFolders(this);
+        String name = Prefs.nameFor(m, dir);
+        m.put(name, dir);
+        Prefs.setFileFolders(this, m);
+        java.util.Set<String> skip = new java.util.HashSet<>(prefs.getStringSet("files_skip", new java.util.HashSet<>()));
+        if (skip.remove(name)) prefs.edit().putStringSet("files_skip", skip).apply();
+    }
+
     private void addFileFolder(Uri tree) {
         File dir = treeDir(tree);
         if (dir == null) { toast("Pick a folder, not the whole phone"); return; }
@@ -320,12 +363,16 @@ public class SyncSettingsActivity extends Activity {
             LinearLayout t = new LinearLayout(this);
             t.setOrientation(LinearLayout.VERTICAL);
             t.addView(Ui.label(this, e.getKey() + "  ↔  " + Prefs.filesNasFolder(this) + "/" + e.getKey(), 15, Ui.text(this), true));
-            t.addView(Ui.label(this, e.getValue().getPath().replace(Prefs.storage().getPath(), "Phone"), 12, Ui.sub(this), false));
+            t.addView(Ui.label(this, "on this device: " + e.getValue().getPath().replace(Prefs.storage().getPath() + "/", "")
+                    .replace(Prefs.storage().getPath(), ""), 12, Ui.sub(this), false));
             row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             TextView rm = Ui.button(this, "Remove", false, null);
             rm.setOnClickListener(v -> {
                 m.remove(e.getKey());
                 Prefs.setFileFolders(this, m);
+                java.util.Set<String> skip = new java.util.HashSet<>(prefs.getStringSet("files_skip", new java.util.HashSet<>()));
+                skip.add(e.getKey());                                // removed here: don't add it back from the NAS
+                prefs.edit().putStringSet("files_skip", skip).apply();
                 renderFileFolders();
                 refreshSummaries();
                 toast("Removed from FoneSync. Files stay where they are, on the phone and on the NAS.");

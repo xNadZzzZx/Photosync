@@ -164,6 +164,7 @@ public class SyncWorker extends Worker {
             boolean viaNas = !Prefs.nasUser(c).isEmpty() && prefs(c).getBoolean("files_nas", true);
             boolean viaDrive = Prefs.filesDriveOn(c) && prefs(c).getBoolean("signed_in", false);
             if (Prefs.filesOn(c) && (viaNas || viaDrive)) {             // FoneSync: documents etc.
+                if (viaNas && prefs(c).getBoolean("files_all", true)) addNasFolders(c);   // same folders on every device
                 LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
                 for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, File> r = it.next();
@@ -348,6 +349,41 @@ public class SyncWorker extends Worker {
         }
         state.commit();
         return done;
+    }
+
+    /** Every folder in FoneSync on the NAS also comes to this device (in internal storage, same name). */
+    private void addNasFolders(Context c) {
+        NasClient n = null;
+        try {
+            n = Prefs.nas(c, null, null, Prefs.filesNasFolder(c)).connect();
+            LinkedHashMap<String, File> m = Prefs.fileFolders(c);
+            Set<String> taken = new HashSet<>(Prefs.folders(c).keySet());
+            List<File> used = new ArrayList<>(Prefs.folders(c).values());
+            used.addAll(m.values());
+            boolean changed = false;
+            for (String name : n.topFolders()) {
+                if (m.containsKey(name) || taken.contains(name) || name.equalsIgnoreCase("Android")
+                        || prefs(c).getStringSet("files_skip", new HashSet<>()).contains(name)) continue;
+                File dir = new File(Prefs.storage(), name);
+                boolean clash = false;
+                for (File u : used) {
+                    String a = u.getPath() + "/", b = dir.getPath() + "/";
+                    if (a.startsWith(b) || b.startsWith(a)) clash = true;
+                }
+                if (clash) continue;
+                dir.mkdirs();
+                if (!dir.isDirectory()) continue;
+                m.put(name, dir);
+                used.add(dir);
+                changed = true;
+                log(c, "FoneSync: added " + name + " (it's in FoneSync on the NAS)");
+            }
+            if (changed) Prefs.setFileFolders(c, m);
+        } catch (Exception e) {
+            log(c, "FoneSync: couldn't check the NAS folders (" + e.getMessage() + ")");
+        } finally {
+            if (n != null) n.logout();
+        }
     }
 
     /** FoneSync's own recycle bin (FoneSync-Trash on the phone): emptied after the Recycle bin's keep time. */
