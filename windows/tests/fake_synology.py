@@ -17,13 +17,13 @@ FILES = {}            # nas path -> {"data": bytes, "mtime": int}
 DIRS = {"/photo"}
 SESSIONS = set()
 TASKS = {}
-CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0}
+CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0, "MD5_599": 0, "stops": 0}
 SERVER_ID = "SID-1234"
 
 
 def reset():
     FILES.clear(); DIRS.clear(); DIRS.add("/photo"); SESSIONS.clear(); TASKS.clear()
-    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True)
+    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True, MD5_599=0, stops=0)
 
 
 def _paths(v):
@@ -214,7 +214,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.err(408)
         return self._start({"finished": True, "md5": hashlib.md5(f["data"]).hexdigest()})
 
-    MD5_status = _status
+    def MD5_status(self, p):
+        if CFG["MD5_599"]:                      # real DSM sometimes forgets the task: "no such task"
+            CFG["MD5_599"] -= 1
+            return self.err(599)
+        return self._status(p)
+
+    def _stop(self, p):
+        CFG["stops"] += 1
+        TASKS.pop(p["taskid"], None)
+        return self.ok()
+
+    MD5_stop = Delete_stop = CopyMove_stop = _stop
 
     def Delete_start(self, p):
         for x in _paths(p["path"]):

@@ -9,6 +9,7 @@ Recycle Bin when that is turned on in DSM.
 The NAS keeps no checksums, so the MD5 of a NAS file is computed by the NAS
 itself (a File Station MD5 task, no download) and cached by size + mtime.
 """
+import hashlib
 import json
 import os
 import socket
@@ -41,6 +42,14 @@ FS_ERRORS = {
     415: "disk quota exceeded", 416: "no space left on the NAS",
 }
 SESSION_LOST = {106, 107, 119}
+
+
+def _local_md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 class NasError(Exception):
@@ -238,14 +247,20 @@ class Nas:
         """Start a File Station background task and wait for it."""
         tid = self._call(api, "start", params)["taskid"]
         t0, delay = time.time(), 0.2
-        while True:
-            st = self._call(api, "status", {"taskid": tid})
-            if st.get(status_key):
-                return st
-            if time.time() - t0 > timeout:
-                raise NasError(f"NAS task {api} timed out")
-            time.sleep(delay)
-            delay = min(delay * 1.5, 2)
+        try:
+            while True:
+                st = self._call(api, "status", {"taskid": tid})
+                if st.get(status_key):
+                    return st
+                if time.time() - t0 > timeout:
+                    raise NasError(f"NAS task {api} timed out")
+                time.sleep(delay)
+                delay = min(delay * 1.5, 2)
+        finally:
+            try:                      # tidy up: DSM keeps finished tasks around until they're stopped
+                self._call(api, "stop", {"taskid": tid})
+            except (NasError, OSError):
+                pass
 
     # ------------------------------------------------------------------ helpers
     def _abs(self, rel):
@@ -268,8 +283,14 @@ class Nas:
             if not files or offset >= d.get("total", 0):
                 return out
 
-    def md5_of(self, nas_path):
-        return self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
+    def md5_of(self, nas_path, tries=3):
+        for i in range(tries):
+            try:
+                return self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
+            except NasError as e:
+                if e.code != 599 or i == tries - 1:     # 599 = the NAS lost the task: just ask again
+                    raise
+                time.sleep(1 + i)
 
     def _info(self, nas_path):
         d = self._call("SYNO.FileStation.List", "getinfo",
@@ -359,8 +380,13 @@ class Nas:
                 self._login()
                 return self.upload(local_path, rel, mtime)
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
-        md5 = self.md5_of(nas_path)                  # verify what the NAS actually stored
         nsize, nmtime = self._info(nas_path)
+        try:
+            md5 = self.md5_of(nas_path)              # verify what the NAS actually stored
+        except NasError as e:
+            if e.code != 599 or nsize != size:
+                raise
+            md5 = _local_md5(local_path)             # NAS won't say; the upload succeeded and the size matches
         if self.state:
             self.state.cache_remote_md5(rel, nsize, nmtime, md5)
         e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)

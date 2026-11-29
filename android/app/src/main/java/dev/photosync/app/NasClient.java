@@ -297,12 +297,16 @@ public class NasClient implements Sync.Remote {
         long t0 = System.currentTimeMillis(), delay = 200;
         Map<String, String> q = new HashMap<>();
         q.put("taskid", tid);
-        while (true) {
-            JSONObject st = call(api, "status", q);
-            if (st.optBoolean("finished", false)) return st;
-            if (System.currentTimeMillis() - t0 > 600000) throw new NasException("NAS task timed out", 0);
-            try { Thread.sleep(delay); } catch (InterruptedException e) { throw new InterruptedIOException(); }
-            delay = Math.min(delay * 3 / 2, 2000);
+        try {
+            while (true) {
+                JSONObject st = call(api, "status", q);
+                if (st.optBoolean("finished", false)) return st;
+                if (System.currentTimeMillis() - t0 > 600000) throw new NasException("NAS task timed out", 0);
+                try { Thread.sleep(delay); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+                delay = Math.min(delay * 3 / 2, 2000);
+            }
+        } finally {
+            try { call(api, "stop", q); } catch (IOException ignored) {}   // DSM keeps finished tasks until stopped
         }
     }
 
@@ -341,7 +345,25 @@ public class NasClient implements Sync.Remote {
     }
 
     String md5Of(String nasPath) throws IOException {
-        return task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
+        for (int i = 0; ; i++) {
+            try {
+                return task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
+            } catch (NasException e) {
+                if (e.code != 599 || i == 2) throw e;          // 599 = the NAS lost the task: just ask again
+                try { Thread.sleep(1000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
+            }
+        }
+    }
+
+    private static String localMd5(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
     }
 
     private long[] info(String nasPath) throws IOException {
@@ -445,8 +467,14 @@ public class NasClient implements Sync.Remote {
             if (SESSION_LOST.contains(code)) { login(); return upload(file, rel, mtimeMs); }
             throw new NasException("Upload to NAS failed (" + code + ")", code);
         }
-        String md5 = md5Of(nasPath);                  // verify what the NAS actually stored
         long[] si = info(nasPath);
+        String md5;
+        try {
+            md5 = md5Of(nasPath);                     // verify what the NAS actually stored
+        } catch (NasException e) {
+            if (e.code != 599 || si[0] != file.length()) throw e;
+            md5 = localMd5(file);                     // NAS won't say; upload succeeded and the size matches
+        }
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);

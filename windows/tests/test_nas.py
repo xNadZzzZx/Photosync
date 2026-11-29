@@ -140,6 +140,19 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("pc"), {"upload": 1})
         self.assertEqual(self.sync("phone"), {"download": 1})
 
+    def test_nas_forgets_md5_task(self):
+        """Error 599 (NAS lost the MD5 task): retried, then the upload is confirmed by size."""
+        self.write("tab", "DCIM/a.jpg", b"A" * 1000)
+        F.CFG["MD5_599"] = 1                      # one hiccup: retry gets it
+        self.assertEqual(self.sync("tab").get("upload"), 1)
+        self.write("tab", "DCIM/b.jpg", b"B" * 1000)
+        F.CFG["MD5_599"] = 99                     # NAS never answers: local MD5 + size check
+        self.assertEqual(self.sync("tab").get("upload"), 1)
+        F.CFG["MD5_599"] = 0
+        self.assertGreater(F.CFG["stops"], 0)     # finished tasks are tidied away
+        self.assertEqual(self.sync("tab"), {})    # nothing left to do, no re-uploads
+        self.assertEqual(self.sync("pc"), {"download": 2})
+
     def test_google_and_nas_together(self):
         drive = FakeDrive()
 
