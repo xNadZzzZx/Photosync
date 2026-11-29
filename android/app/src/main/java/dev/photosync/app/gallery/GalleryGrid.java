@@ -331,11 +331,13 @@ public class GalleryGrid {
                 else listener.open(items, items.indexOf(m));
             });
             f.setOnLongClickListener(v -> {
+                // the position must be read before toggling: refreshing the list makes it unknown until the next layout
+                int pos = getBindingAdapterPosition();
+                if (pos == RecyclerView.NO_POSITION) pos = rows.indexOf(m);
                 if (!selecting) { selecting = true; selected.clear(); }
                 Set<Long> before = new HashSet<>(selected);
                 toggle(m);
-                int pos = getBindingAdapterPosition();      // keep holding and slide to select more
-                if (pos != RecyclerView.NO_POSITION) startDrag(pos, selected.contains(m.id), before);
+                if (pos >= 0) startDrag(pos, selected.contains(m.id), before);   // keep holding and slide to select more
                 return true;
             });
         }
