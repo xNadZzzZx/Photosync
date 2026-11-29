@@ -140,6 +140,20 @@ public final class Offload extends SQLiteOpenHelper {
         }
     }
 
+    /** Adds a photo that only exists in the cloud (never downloaded here), with a preview image file. */
+    public void addCloud(String path, Sync.Entry remote, boolean video, String nasId, String driveId, File previewImage) throws IOException {
+        File pv = preview(remote.hash);
+        if (!pv.exists()) {
+            Bitmap b = video ? ThumbnailUtils.createVideoThumbnail(previewImage, new Size(720, 720), null)
+                    : ThumbnailUtils.createImageThumbnail(previewImage, new Size(720, 720), null);
+            try (FileOutputStream o = new FileOutputStream(pv)) { b.compress(Bitmap.CompressFormat.JPEG, 82, o); }
+        }
+        Row r = new Row();
+        r.path = path; r.hash = remote.hash; r.md5 = remote.md5; r.size = remote.size; r.mtime = remote.mtimeMs;
+        r.video = video; r.nasId = nasId; r.driveId = driveId;
+        put(r);
+    }
+
     // ------------------------------------------------------------------ getting photos back
     private static NasClient nas;
     private static long nasAt;

@@ -41,7 +41,8 @@ public class NasClient implements Sync.Remote {
     static final String[][] APIS = {
             {"SYNO.API.Auth", "6"}, {"SYNO.FileStation.List", "2"}, {"SYNO.FileStation.CreateFolder", "2"},
             {"SYNO.FileStation.Upload", "2"}, {"SYNO.FileStation.Download", "2"}, {"SYNO.FileStation.Delete", "2"},
-            {"SYNO.FileStation.CopyMove", "3"}, {"SYNO.FileStation.Rename", "2"}, {"SYNO.FileStation.MD5", "2"}};
+            {"SYNO.FileStation.CopyMove", "3"}, {"SYNO.FileStation.Rename", "2"}, {"SYNO.FileStation.MD5", "2"},
+            {"SYNO.FileStation.Thumb", "2"}};
     static final Set<Integer> SESSION_LOST = new HashSet<>(Arrays.asList(106, 107, 119));
 
     private final List<String[]> candidates = new ArrayList<>();   // {url, timeoutMs}
@@ -268,10 +269,31 @@ public class NasClient implements Sync.Remote {
     }
 
     private JSONObject post(String api, String method, Map<String, String> params) throws IOException {
-        HttpURLConnection h = open(api, method, params, 120000);
-        try (InputStream in = h.getInputStream()) { return new JSONObject(readAll(in)); }
-        catch (org.json.JSONException e) { throw new IOException("Unexpected NAS reply", e); }
-        finally { h.disconnect(); }
+        for (int attempt = 0; ; attempt++) {
+            HttpURLConnection h = open(api, method, params, 120000);
+            try (InputStream in = h.getInputStream()) { return new JSONObject(readAll(in)); }
+            catch (org.json.JSONException e) { throw new IOException("Unexpected NAS reply", e); }
+            catch (IOException e) {                    // connection dropped while reading (Wi-Fi hiccup): ask again
+                if (attempt >= 3) throw new NasException("Network error talking to the NAS: " + e.getMessage(), 0);
+                try { Thread.sleep(2000L << attempt); } catch (InterruptedException ie) { throw new InterruptedIOException(); }
+            }
+            finally { h.disconnect(); }
+        }
+    }
+
+    /** The NAS's own preview of a photo or video (made by DSM), saved as a JPEG. */
+    public void thumbnail(String nasPath, File dest) throws IOException {
+        HttpURLConnection h = open("SYNO.FileStation.Thumb", "get", p("path", nasPath, "size", "large"), 60000);
+        try {
+            String ct = h.getContentType();
+            if (h.getResponseCode() != 200 || (ct != null && (ct.contains("json") || ct.contains("html"))))
+                throw new NasException("No preview from the NAS", 0);
+            try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+        } finally { h.disconnect(); }
+        if (dest.length() < 100) { dest.delete(); throw new NasException("No preview from the NAS", 0); }
     }
 
     private static int errorCode(JSONObject res) {
@@ -363,7 +385,14 @@ public class NasClient implements Sync.Remote {
                 if (i < 2) try { Thread.sleep(1000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
             }
         }
-        return fallback != null ? fallback.get() : md5ByDownload(nasPath);
+        if (fallback != null) return fallback.get();
+        for (int i = 0; ; i++) {
+            try { return md5ByDownload(nasPath); }
+            catch (IOException e) {                    // dropped connection: try again a couple of times
+                if (i >= 2 || (e instanceof NasException && ((NasException) e).code == 599)) throw e;
+                try { Thread.sleep(2000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
+            }
+        }
     }
 
     private String md5ByDownload(String nasPath) throws IOException {

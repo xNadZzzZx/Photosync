@@ -204,6 +204,9 @@ public class SyncWorker extends Worker {
                 for (Sync.Action a : work) log(c, "  " + label + " would " + a);
                 return label + ": " + work.size() + " changes (see log)";
             }
+            int online = straightToCloud(c, label, actions, local, remote, nas, R, state, name);
+            work.clear();
+            for (Sync.Action x : actions) if (!x.kind.equals("record") && !x.kind.equals("forget")) work.add(x);
             boolean allow = prefs(c).getBoolean("allow_mass_delete_once_" + name, false);
             if (!allow) Sync.checkSafety(actions, Math.max(S.size(), 1), 20, 0.25);
             prefs(c).edit().putBoolean("allow_mass_delete_once_" + name, false).apply();
@@ -233,6 +236,7 @@ public class SyncWorker extends Worker {
                         done[1] += b == null ? 0 : b;
                     });
             counts.remove("record"); counts.remove("forget");
+            if (online > 0) counts.put("online", online);
             if (!counts.containsKey("errors")) okRemotes.put(name, remote);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
                     + ": " + describe(counts, label);
@@ -244,12 +248,73 @@ public class SyncWorker extends Worker {
             return label + ": needs a 2-step code - open Sync settings and tap Connect";
         } catch (Exception e) {
             log(c, label + " sync failed: " + e.getMessage());
+            retrySoon(c);
             return label + ": failed, will retry (" + e.getMessage() + ")";
         } finally {
             progress(c, "", 0, 0);
             if (nas != null) nas.logout();
             state.close();
         }
+    }
+
+    /** After a network failure, try again in about 3 minutes instead of waiting for the 15-minute run. */
+    static void retrySoon(Context c) {
+        OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
+                .setInitialDelay(3, TimeUnit.MINUTES)
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(allowedNetwork(c)).build())
+                .build();
+        WorkManager.getInstance(c).enqueueUniqueWork("photosync-retry", ExistingWorkPolicy.KEEP, r);
+    }
+
+    /**
+     * With "Keep on this device" set to less than everything, photos from elsewhere that are older than
+     * that aren't downloaded at all: they're added online-only with a preview (the NAS's own preview, or
+     * for Google Drive a temporary download). Removes those downloads from the action list.
+     */
+    private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local, Sync.Remote remote,
+                                NasClient nas, Map<String, Sync.Entry> R, SqliteState state, String name) {
+        int days = Offload.keepDays(c);
+        if (days < 0) return 0;
+        long cutoff = days == 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        List<Sync.Action> pick = new ArrayList<>();
+        for (Sync.Action a : actions) {
+            if (!a.kind.equals("download") || a.path.startsWith(Locked.KEY + "/")) continue;
+            Sync.Entry r = R.get(a.path);
+            boolean fresh = local.entry(a.path) == null;           // not on this device at all
+            if (r != null && r.mtimeMs < cutoff && (fresh || local.isCloud(a.path))) pick.add(a);
+        }
+        if (pick.isEmpty()) return 0;
+        Offload off = Offload.get(c);
+        File tmpDir = new File(c.getCacheDir(), "previews-tmp");
+        tmpDir.mkdirs();
+        int done = 0;
+        for (int i = 0; i < pick.size(); i++) {
+            Sync.Action a = pick.get(i);
+            progress(c, label + ": adding online-only photos, " + (i + 1) + " of " + pick.size(), i + 1, pick.size());
+            Sync.Entry r = R.get(a.path);
+            String ext = MediaRepo.ext(a.path);
+            boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
+                    || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");
+            File tmp = new File(tmpDir, "p" + i + "." + ext);
+            try {
+                boolean viaThumb = false;
+                if (nas != null) {
+                    try { nas.thumbnail(r.id, tmp); viaThumb = true; } catch (IOException ignored) {}
+                }
+                if (!viaThumb) remote.download(r, tmp);              // no NAS preview: download, make one, delete
+                if (local.isCloud(a.path)) off.remove(a.path);
+                off.addCloud(a.path, r, video && !viaThumb, nas != null ? r.id : null, nas == null ? r.id : null, tmp);
+                state.set(a.path, r.hash, r.md5);
+                actions.remove(a);
+                done++;
+            } catch (Exception e) {
+                log(c, label + ": couldn't add " + a.path + " online-only (" + e.getMessage() + "); downloading instead");
+            } finally {
+                tmp.delete();
+            }
+        }
+        state.commit();
+        return done;
     }
 
     private final Map<String, Sync.Remote> okRemotes = new LinkedHashMap<>();
@@ -353,6 +418,7 @@ public class SyncWorker extends Worker {
                 case "delete_local": out.add(n + " deleted here (in Recycle bin)"); break;
                 case "move_local": case "move_remote": out.add(n + " moved"); break;
                 case "conflict": out.add(n + " changed in two places (both kept)"); break;
+                case "online": out.add(n + " added online-only (not downloaded)"); break;
                 case "errors": out.add(n + (n == 1 ? " problem" : " problems") + " (see log)"); break;
                 default: out.add(n + " " + e.getKey());
             }
