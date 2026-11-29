@@ -54,6 +54,7 @@ from photosync.state import State  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
+from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
 from photosync import secret  # noqa: E402
 from photosync.version import VERSION  # noqa: E402
 
@@ -70,6 +71,9 @@ DEFAULTS = {
     "nas_password": "",
     "nas_device_id": "",
     "nas_folder": "/photo/PhotoSync",
+    "proton_enabled": False,
+    "proton_cli": "",
+    "proton_folder": "/my-files/PhotoSync",
     "interval_minutes": 5,
     "device_name": socket.gethostname(),
     "max_deletes_without_asking": 20,
@@ -207,11 +211,57 @@ def cmd_setup(args):
         cfg["nas_enabled"] = False
         print("NAS sync left off. Run  photosync setup  again to retry.")
 
-    if not cfg["google_enabled"] and not cfg["nas_enabled"]:
-        print("\nNeither Google Drive nor the NAS is on, so there is nothing to sync with.")
+    cfg["proton_enabled"] = yes("\nSync with Proton Drive too?", cfg.get("proton_enabled", False))
+    if cfg["proton_enabled"] and not setup_proton(cfg):
+        cfg["proton_enabled"] = False
+        print("Proton Drive left off. Run  photosync setup  again to retry.")
+
+    if not cfg["google_enabled"] and not cfg["nas_enabled"] and not cfg["proton_enabled"]:
+        print("\nNothing is turned on (Google Drive, NAS or Proton Drive), so there is nothing to sync with.")
     cfg["interval_minutes"] = max(1, int(ask("\nSync every how many minutes", cfg["interval_minutes"])))
     save_config(cfg)
     print("\nSettings saved to", CONFIG)
+
+
+def setup_proton(cfg):
+    """Proton Drive works through Proton's own proton-drive tool; sign-in happens in the browser."""
+    exe = find_cli(cfg.get("proton_cli", ""))
+    if not exe:
+        print("\nPhotoSync uses Proton's official Proton Drive tool (proton-drive.exe) for this.")
+        print("  1. Download it from  https://proton.me/download/drive/cli  (Windows version)")
+        print("  2. Put proton-drive.exe in your Downloads folder (or anywhere) and come back here.")
+        exe = ask("Where is proton-drive.exe? (Enter = look in Downloads again)", "").strip().strip('"')
+        exe = find_cli(exe)
+        if not exe:
+            print("proton-drive.exe not found.")
+            return False
+    # keep a copy next to PhotoSync so it keeps working if Downloads is tidied up
+    keep = os.path.join(APP_DIR, "bin", os.path.basename(exe))
+    try:
+        if os.path.abspath(exe) != os.path.abspath(keep):
+            os.makedirs(os.path.dirname(keep), exist_ok=True)
+            shutil.copy2(exe, keep)
+            exe = keep
+    except OSError:
+        pass
+    cfg["proton_cli"] = exe
+    test = Proton(exe, cfg["proton_folder"])
+    try:
+        test._run("filesystem", "list", "/my-files")
+        print("Proton Drive: already signed in.")
+    except ProtonError:
+        print("\nSigning in to Proton: your browser opens. Sign in there, then come back to this window.")
+        subprocess.call([exe, "auth", "login"])
+        try:
+            test._run("filesystem", "list", "/my-files")
+        except ProtonError as e:
+            print(f"Still not signed in: {e}")
+            return False
+    folder = ask("Proton Drive folder (inside My files)", cfg["proton_folder"][len("/my-files"):].strip("/") or "PhotoSync")
+    cfg["proton_folder"] = "/my-files/" + folder.strip("/")
+    print(f"OK - PhotoSync will keep {cfg['proton_folder']} on Proton Drive in sync with this PC.")
+    print("Deleted photos go to Proton's trash, so you can restore them there.")
+    return True
 
 
 class Lock:
@@ -243,6 +293,9 @@ def targets(cfg, db):
         out.append(("Google Drive", "google", lambda ts: Drive(auth(), cfg["drive_folder"])))
     if cfg["nas_enabled"]:
         out.append(("NAS", "nas", lambda ts: make_nas(cfg, ts)))
+    if cfg.get("proton_enabled"):
+        out.append(("Proton Drive", "proton", lambda ts: Proton(find_cli(cfg.get("proton_cli", "")) or "proton-drive",
+                                                                cfg["proton_folder"], ts, cfg["local_folder"])))
     return out
 
 
@@ -460,7 +513,7 @@ def menu(args):
     while True:
         print(f"\nPhotoSync {VERSION} - background sync is " + ("running" if background_pid() else "NOT running"))
         print("  1  Sync now\n  2  Preview (show what would change)\n  3  Status and recent log\n"
-              "  4  Settings (folders, Google Drive, NAS)\n  5  Start background sync\n  6  Stop background sync\n  0  Close")
+              "  4  Settings (folders, Google Drive, NAS, Proton Drive)\n  5  Start background sync\n  6  Stop background sync\n  0  Close")
         c = input("Choose: ").strip()
         args.dry_run, args.allow_mass_delete = c == "2", False
         if c in ("1", "2"):

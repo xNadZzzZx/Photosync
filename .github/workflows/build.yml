@@ -55,6 +55,7 @@ jobs:
           python tests/test_sync.py
           python tests/test_drive_http.py
           python tests/test_nas.py
+          python tests/test_proton.py
           python tests/test_cli.py
       - name: Build PhotoSync-x.y.z.exe
         shell: bash

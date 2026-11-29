@@ -49,6 +49,15 @@ recognised by size and date from a cache.
 
 After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. And a device with nothing on it doesn't need fingerprints at all: files new to it are downloaded straight away and their fingerprint is worked out while downloading. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
 
+## Proton Drive (PC only)
+
+The PC can also keep a copy in **Proton Drive**, as a third target next to Google Drive and the NAS. It uses Proton's official command-line tool:
+
+1. Download the Windows version of **proton-drive.exe** from https://proton.me/download/drive/cli and leave it in Downloads.
+2. Open PhotoSync → **4 Settings** → answer *yes* to "Sync with Proton Drive too?". PhotoSync finds the tool (and keeps a copy), your browser opens to sign in to Proton, then pick the folder (default *My files/PhotoSync*).
+
+From then on it syncs two-way like the others: photos from your phones reach Proton through the PC, and anything you put in that Proton folder comes down to the PC (and from there to the NAS / phones). Deleted photos go to Proton's trash. Notes: the phone app can't talk to Proton directly yet (Proton hasn't opened that to other apps); each step starts the Proton tool, so the first big upload is slow; if Proton asks you to sign in again, run Settings once more.
+
 ## Adding a new device
 
 When a phone or PC syncs for the first time and still has photos you already deleted on your other devices (they're in the NAS Recycle Bin), those go to the new device's Recycle bin instead of being uploaded again. Every device notes what it deletes in the shared list on the NAS (kept 180 days); only photos that match a deleted one exactly (same MD5) and don't exist anywhere else on the NAS are affected. Everything else on the new device is uploaded as usual. If there are very many, the mass-delete safety check pauses first and asks you to confirm.
