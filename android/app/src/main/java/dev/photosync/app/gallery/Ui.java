@@ -127,4 +127,29 @@ public final class Ui {
         t.setTextColor(WHITE);
         t.setBackground(pill(done ? SYNC_GREEN : 0x99000000, 999));
     }
+
+    public interface IntSet { void set(int v); }
+
+    /** Small slider for the top bar: left = smaller pictures, right = bigger. idx 0 = largest. */
+    public static View sizeSlider(Context c, int idx, int count, IntSet set) {
+        LinearLayout box = new LinearLayout(c);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(c, 10), 0, dp(c, 4), 0);
+        box.setBackground(pill(dark(c) ? 0x14FFFFFF : 0x0F000000, dp(c, 999)));
+        box.addView(label(c, "▪", 12, sub(c), false));
+        android.widget.SeekBar sb = new android.widget.SeekBar(c);
+        sb.setMax(count - 1);
+        sb.setProgress(count - 1 - idx);
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        sb.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean user) { if (user) set.set(count - 1 - p); }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
+        });
+        box.addView(sb, new LinearLayout.LayoutParams(dp(c, 130), -2));
+        box.addView(label(c, "■", 18, sub(c), false));
+        box.setContentDescription("Picture size");
+        return box;
+    }
 }

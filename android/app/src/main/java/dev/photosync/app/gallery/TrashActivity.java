@@ -21,7 +21,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import java.util.*;
 import java.util.concurrent.Executors;
 
-/** Recycle bin: restore or delete for good. Items are removed automatically after 30 days. */
+/** Recycle bin: restore or delete for good. Items are removed automatically after the time you choose (90 days unless changed). */
 public class TrashActivity extends Activity {
     private final List<Actions.Trashed> items = new ArrayList<>();
     private final Set<Actions.Trashed> picked = new LinkedHashSet<>();
@@ -71,8 +71,17 @@ public class TrashActivity extends Activity {
     private void bar() {
         actions.removeAllViews();
         info.setText(items.isEmpty() ? "The Recycle bin is empty."
-                : "Items are deleted for good after 30 days. Tap to pick, then restore or delete.");
+                : "Kept " + Actions.keepText(this) + ", then deleted for good. Tap to pick, then restore or delete.");
         if (picked.isEmpty()) {
+            actions.addView(Ui.action(this, "⏱ " + Actions.KEEP_NAMES[Math.max(0, keepIndex())].replace("Until I empty it", "Forever"), v -> {
+                new AlertDialog.Builder(this).setTitle("Keep deleted items")
+                        .setSingleChoiceItems(Actions.KEEP_NAMES, keepIndex(), (d, w) -> {
+                            dev.photosync.app.Prefs.get(this).edit().putInt("trash_days", Actions.KEEP_DAYS[w]).apply();
+                            d.dismiss();
+                            Actions.purgeOld(this);
+                            load();
+                        }).show();
+            }));
             if (!items.isEmpty()) actions.addView(Ui.action(this, "Empty", v -> confirmForever(new ArrayList<>(items))));
         } else {
             actions.addView(Ui.action(this, "Restore " + picked.size(), v -> {
@@ -83,6 +92,12 @@ public class TrashActivity extends Activity {
             }));
             actions.addView(Ui.action(this, "Delete", v -> confirmForever(new ArrayList<>(picked))));
         }
+    }
+
+    private int keepIndex() {
+        int d = Actions.keepDays(this);
+        for (int i = 0; i < Actions.KEEP_DAYS.length; i++) if (Actions.KEEP_DAYS[i] == d) return i;
+        return 2;
     }
 
     private void confirmForever(List<Actions.Trashed> what) {

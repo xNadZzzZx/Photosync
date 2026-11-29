@@ -71,7 +71,7 @@ public final class Actions {
         String what = items.size() == 1 ? (items.get(0).video ? "this video" : "this picture") : items.size() + " items";
         new AlertDialog.Builder(a)
                 .setMessage("Move " + what + " to the Recycle bin? It is also removed from Google Drive, the NAS and "
-                        + "your PC at the next sync. You can restore it for 30 days.")
+                        + "your PC at the next sync. You can restore it " + keepText(a) + ".")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Move to Recycle bin", (d, w) -> {
                     int n = delete(a, items);
@@ -145,9 +145,22 @@ public final class Actions {
         pruneEmpty(Prefs.trash());
     }
 
-    /** Items older than 30 days are removed for good (like a phone's own recycle bin). */
-    public static void purgeOld() {
-        long limit = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
+    public static final int[] KEEP_DAYS = {30, 60, 90, 180, 365, 0};
+    public static final String[] KEEP_NAMES = {"30 days", "60 days", "90 days", "6 months", "1 year", "Until I empty it"};
+
+    /** How long deleted items stay in the Recycle bin (0 = until emptied). This phone only. */
+    public static int keepDays(Context c) { return Prefs.get(c).getInt("trash_days", 90); }
+
+    public static String keepText(Context c) {
+        int d = keepDays(c);
+        return d == 0 ? "until you empty it" : d >= 365 ? "for 1 year" : d == 180 ? "for 6 months" : "for " + d + " days";
+    }
+
+    /** Items older than the chosen time are removed for good (like a phone's own recycle bin). */
+    public static void purgeOld(Context c) {
+        int days = keepDays(c);
+        if (days == 0) return;
+        long limit = System.currentTimeMillis() - days * 24L * 3600 * 1000;
         List<Trashed> old = new ArrayList<>();
         for (Trashed t : trashed()) if (t.deletedDay < limit) old.add(t);
         deleteForever(old);

@@ -87,7 +87,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             shell.addView(panel, new FrameLayout.LayoutParams(Ui.dp(this, 280), -1, Gravity.START));
         }
         setContentView(shell);
-        Actions.purgeOld();
+        Actions.purgeOld(this);
         render();
     }
 
@@ -419,6 +419,14 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
         if (section == Section.SEARCH) {
             actions.addView(Ui.action(this, "✕", v -> closeSearch(true)));
             return;
+        }
+        if (section != Section.PEOPLE && getResources().getConfiguration().screenWidthDp >= 600) { // size: this device only (phones: pinch)
+            boolean alb = albumsSection();
+            View slider = Ui.sizeSlider(this, alb ? albumGrid.size() : photos.size(), GalleryGrid.SIZES.length,
+                    v -> { if (albumsSection()) albumGrid.setSize(v); else photos.setSize(v); });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, Ui.dp(this, 36));
+            slp.setMargins(0, 0, Ui.dp(this, 6), 0);
+            actions.addView(slider, slp);
         }
         actions.addView(Ui.action(this, "🔍", v -> openSearch()));
         actions.addView(Ui.action(this, "⟳", v -> {

@@ -33,6 +33,10 @@ public class AlbumActivity extends GridScreen {
         title.setText(dir.getName());
         title.setTextSize(24);
         actions.removeAllViews();
+        android.widget.LinearLayout.LayoutParams slp = new android.widget.LinearLayout.LayoutParams(-2, Ui.dp(this, 36));
+        slp.setMargins(0, 0, Ui.dp(this, 6), 0);
+        if (getResources().getConfiguration().screenWidthDp >= 600)
+            actions.addView(Ui.sizeSlider(this, grid.size(), GalleryGrid.SIZES.length, grid::setSize), slp);
         actions.addView(Ui.action(this, grid.items().size() + "", null));
         actions.addView(Ui.action(this, "Select", v -> grid.startSelection()));
         android.widget.TextView more = Ui.action(this, "⋮", null);

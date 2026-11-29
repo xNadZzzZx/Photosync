@@ -206,13 +206,17 @@ or the PC. Only the photo's position is sent to Android's place-name service (to
 
 On the phone: about 30 seconds after a new photo or video appears, when you open the app (if the last sync was over 5 minutes ago), right after you move or delete something, and every 15 minutes anyway. ⟳ syncs straight away. While it syncs, the bottom of the side menu (and the notification) shows e.g. *NAS: uploading 12 of 340 · 1.2 GB of 4.8 GB*. Automatic syncs follow your Wi-Fi / mobile data / roaming settings.
 
+### Picture size and Recycle bin
+
+On a tablet there's a size slider at the top right (left = smaller, right = bigger); on a phone, pinch the grid. The size is remembered on this device only and never synced. The Recycle bin keeps deleted items for 90 days by default; change it with ⏱ in the Recycle bin (30 days to 1 year, or until you empty it).
+
 ### Backup icon
 
 A **green circle with ✓** in the bottom-left corner of a picture means it's uploaded and saved in the cloud (on every place you turned on: Google Drive and/or the NAS). A grey **↑** means it's waiting for the next sync. No icon means the picture isn't in a synced folder. The viewer shows the same as a green **☁ ✓ Saved** at the top; tap it for details.
 
 ### Clean up, Locked album, tags
 
-- **Clean up** (side menu) looks for exact copies, look-alike shots taken close together, blurry and very dark photos, videos over 100 MB and screenshots. Tap a card to review. In copies and look-alikes the best one in each row is kept and the rest are ticked; tap a picture to change, hold it to view it big. Nothing is deleted until you press the button, and deleted items go to the Recycle bin (30 days).
+- **Clean up** (side menu) looks for exact copies, look-alike shots taken close together, blurry and very dark photos, videos over 100 MB and screenshots. Tap a card to review. In copies and look-alikes the best one in each row is kept and the rest are ticked; tap a picture to change, hold it to view it big. Nothing is deleted until you press the button, and deleted items go to the Recycle bin (90 days unless you change it).
 - **Locked album** (side menu, or ⋮ → *Move to Locked album* in the viewer or a selection) opens only with your fingerprint, face or screen lock and locks again a minute after you leave. Locked items don't appear in the gallery, search, People or other apps, and screenshots of them are blocked. Backup is on by default: they're kept in a `Locked` folder on Google Drive / the NAS / your PC (note: on the PC that folder is a normal folder). Turn it off with ⚙ in the Locked album; the copies elsewhere then go to their Recycle Bins.
 - **Tags and notes**: viewer ⋮ → *Tags and note…*, or select several → ⋮ → *Add tag…*. Search finds tags and note text. They're shown in Details.
 - **Screenshots** has its own entry in the side menu.
