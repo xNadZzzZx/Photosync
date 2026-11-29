@@ -344,19 +344,35 @@ public class NasClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
-    String md5Of(String nasPath) throws IOException {
-        for (int i = 0; ; i++) {
+    interface Md5Fallback { String get() throws IOException; }
+
+    String md5Of(String nasPath) throws IOException { return md5Of(nasPath, null); }
+
+    /** MD5 worked out by the NAS. If the NAS keeps losing the task (error 599), use the fallback
+     *  or, without one, download the file and work it out here. */
+    String md5Of(String nasPath, Md5Fallback fallback) throws IOException {
+        for (int i = 0; i < 3; i++) {
             try {
                 return task("SYNO.FileStation.MD5", p("file_path", nasPath)).optString("md5").toLowerCase(Locale.ROOT);
             } catch (NasException e) {
-                if (e.code != 599 || i == 2) throw e;          // 599 = the NAS lost the task: just ask again
-                try { Thread.sleep(1000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
+                if (e.code != 599) throw e;
+                if (i < 2) try { Thread.sleep(1000L * (i + 1)); } catch (InterruptedException x) { throw new InterruptedIOException(); }
             }
         }
+        return fallback != null ? fallback.get() : md5ByDownload(nasPath);
     }
 
-    private static String localMd5(File f) throws IOException {
-        try (InputStream in = new FileInputStream(f)) {
+    private String md5ByDownload(String nasPath) throws IOException {
+        HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(nasPath), "mode", "download"), 900000);
+        try {
+            String ct = h.getContentType();
+            if (ct != null && ct.contains("json")) throw new NasException("NAS could not give the file's MD5 (599)", 599);
+            return md5(h.getInputStream());
+        } finally { h.disconnect(); }
+    }
+
+    private static String md5(InputStream input) throws IOException {
+        try (InputStream in = input) {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
             byte[] buf = new byte[1 << 16];
             for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
@@ -365,6 +381,8 @@ public class NasClient implements Sync.Remote {
             return sb.toString();
         } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
     }
+
+    private static String localMd5(File f) throws IOException { return md5(new FileInputStream(f)); }
 
     private long[] info(String nasPath) throws IOException {
         try {
@@ -402,22 +420,10 @@ public class NasClient implements Sync.Remote {
             String m = cache == null ? null : cache.remoteMd5((String) x[0], (Long) x[1], (Long) x[2]);
             if (m != null) md5s.put((String) x[0], m); else todo.add(x);
         }
-        if (!todo.isEmpty()) {
-            ExecutorService ex = Executors.newFixedThreadPool(4);   // the NAS computes several MD5s at once
-            try {
-                List<Future<String>> fs = new ArrayList<>();
-                for (Object[] x : todo) fs.add(ex.submit(() -> md5Of(abs((String) x[0]))));
-                for (int i = 0; i < todo.size(); i++) {
-                    Object[] x = todo.get(i);
-                    String m;
-                    try { m = fs.get(i).get(); }
-                    catch (ExecutionException e) {
-                        throw e.getCause() instanceof IOException ? (IOException) e.getCause() : new IOException(e.getCause());
-                    } catch (InterruptedException e) { throw new InterruptedIOException(); }
-                    md5s.put((String) x[0], m);
-                    if (cache != null) cache.cacheRemoteMd5((String) x[0], (Long) x[1], (Long) x[2], m);
-                }
-            } finally { ex.shutdownNow(); }
+        for (Object[] x : todo) {                    // one at a time: parallel MD5 tasks make DSM lose some (599)
+            String m = md5Of(abs((String) x[0]));
+            md5s.put((String) x[0], m);
+            if (cache != null) cache.cacheRemoteMd5((String) x[0], (Long) x[1], (Long) x[2], m);
         }
         entries.clear();
         for (Object[] x : found) {
@@ -468,13 +474,11 @@ public class NasClient implements Sync.Remote {
             throw new NasException("Upload to NAS failed (" + code + ")", code);
         }
         long[] si = info(nasPath);
-        String md5;
-        try {
-            md5 = md5Of(nasPath);                     // verify what the NAS actually stored
-        } catch (NasException e) {
-            if (e.code != 599 || si[0] != file.length()) throw e;
-            md5 = localMd5(file);                     // NAS won't say; upload succeeded and the size matches
-        }
+        String md5 = md5Of(nasPath, () -> {           // verify what the NAS actually stored
+            if (si[0] != file.length())               // NAS won't say: upload succeeded, so check size, use ours
+                throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
+            return localMd5(file);
+        });
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);

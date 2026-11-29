@@ -52,7 +52,7 @@ public final class Actions {
     }
 
     private static void syncSoon(Context c) {
-        if (Prefs.get(c).getBoolean("enabled", false)) SyncWorker.runNow(c, false);
+        SyncWorker.runAuto(c);
     }
 
     private static File unique(File f) {

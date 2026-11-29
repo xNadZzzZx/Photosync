@@ -18,7 +18,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from .engine import Entry
 
@@ -283,14 +282,29 @@ class Nas:
             if not files or offset >= d.get("total", 0):
                 return out
 
-    def md5_of(self, nas_path, tries=3):
+    def md5_of(self, nas_path, fallback=None, tries=3):
+        """MD5 worked out by the NAS. If the NAS keeps losing the task (error 599), use fallback()
+        or, without one, download the file and work it out here."""
         for i in range(tries):
             try:
                 return self._task("SYNO.FileStation.MD5", {"file_path": nas_path})["md5"].lower()
             except NasError as e:
-                if e.code != 599 or i == tries - 1:     # 599 = the NAS lost the task: just ask again
+                if e.code != 599:
                     raise
-                time.sleep(1 + i)
+                if i < tries - 1:
+                    time.sleep(1 + i)
+        return fallback() if fallback else self._md5_by_download(nas_path)
+
+    def _md5_by_download(self, nas_path):
+        r = self._raw("SYNO.FileStation.Download", "download",
+                      {"path": json.dumps([nas_path]), "mode": "download"}, raw=True, timeout=900)
+        h = hashlib.md5()
+        with r:
+            if "json" in (r.headers.get("Content-Type") or ""):
+                raise NasError("NAS could not give the file's MD5 (599)", 599)
+            for b in iter(lambda: r.read(1 << 20), b""):
+                h.update(b)
+        return h.hexdigest()
 
     def _info(self, nas_path):
         d = self._call("SYNO.FileStation.List", "getinfo",
@@ -329,11 +343,11 @@ class Nas:
                 md5s[x] = m
         todo = [x for x in found if x not in md5s]
         if todo:
-            with ThreadPoolExecutor(4) as ex:   # the NAS computes several MD5s at once
-                for x, m in zip(todo, ex.map(lambda x: self.md5_of(self._abs(x[0])), todo)):
-                    md5s[x] = m
-                    if self.state:
-                        self.state.cache_remote_md5(*x, m)
+            for x in todo:                      # one at a time: parallel MD5 tasks make DSM lose some (599)
+                m = self.md5_of(self._abs(x[0]))
+                md5s[x] = m
+                if self.state:
+                    self.state.cache_remote_md5(*x, m)
             if self.state:
                 self.state.commit()
         self.entries = {}
@@ -381,12 +395,12 @@ class Nas:
                 return self.upload(local_path, rel, mtime)
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
         nsize, nmtime = self._info(nas_path)
-        try:
-            md5 = self.md5_of(nas_path)              # verify what the NAS actually stored
-        except NasError as e:
-            if e.code != 599 or nsize != size:
-                raise
-            md5 = _local_md5(local_path)             # NAS won't say; the upload succeeded and the size matches
+
+        def same_size_local():                   # NAS won't say; upload succeeded, so check size and use ours
+            if nsize != size:
+                raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
+            return _local_md5(local_path)
+        md5 = self.md5_of(nas_path, fallback=same_size_local)    # verify what the NAS actually stored
         if self.state:
             self.state.cache_remote_md5(rel, nsize, nmtime, md5)
         e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)

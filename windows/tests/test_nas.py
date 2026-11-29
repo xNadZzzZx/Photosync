@@ -152,6 +152,11 @@ class NasTests(unittest.TestCase):
         self.assertGreater(F.CFG["stops"], 0)     # finished tasks are tidied away
         self.assertEqual(self.sync("tab"), {})    # nothing left to do, no re-uploads
         self.assertEqual(self.sync("pc"), {"download": 2})
+        # a new device lists a NAS whose MD5s never come back: files are read instead, sync goes on
+        F.CFG["MD5_599"] = 10**6
+        self.write("phone", "DCIM/c.jpg", b"C" * 500)
+        self.assertEqual(self.sync("phone"), {"download": 2, "upload": 1})
+        F.CFG["MD5_599"] = 0
 
     def test_google_and_nas_together(self):
         drive = FakeDrive()

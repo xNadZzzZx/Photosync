@@ -25,7 +25,8 @@ import dev.photosync.app.core.Sync;
 
 /** Runs one sync. WorkManager starts it every 15 minutes, after reboots too. */
 public class SyncWorker extends Worker {
-    static final String PERIODIC = "photosync-periodic", NOW = "photosync-now", KEY_DRY = "dry_run";
+    static final String PERIODIC = "photosync-periodic", NOW = "photosync-now", AUTO = "photosync-auto",
+            WATCH = "photosync-watch", KEY_DRY = "dry_run";
     static final String CHANNEL = "sync";
     private static final ReentrantLock LOCK = new ReentrantLock();
 
@@ -34,18 +35,63 @@ public class SyncWorker extends Worker {
     // ------------------------------------------------------------------ settings
     public static SharedPreferences prefs(Context c) { return Prefs.get(c); }
 
-    public static void schedule(Context c) {
-        // Wi-Fi only / also mobile data / also mobile data while roaming
+    /** The network the settings allow: Wi-Fi only / also mobile data / also mobile data while roaming. */
+    static NetworkType allowedNetwork(Context c) {
         boolean mobile = prefs(c).getBoolean("mobile_data", !prefs(c).getBoolean("wifi_only", true));
         boolean roaming = mobile && prefs(c).getBoolean("roaming", false);
-        NetworkType net = !mobile ? NetworkType.UNMETERED : roaming ? NetworkType.CONNECTED : NetworkType.NOT_ROAMING;
+        return !mobile ? NetworkType.UNMETERED : roaming ? NetworkType.CONNECTED : NetworkType.NOT_ROAMING;
+    }
+
+    public static void schedule(Context c) {
         Constraints cons = new Constraints.Builder()
-                .setRequiredNetworkType(net)
+                .setRequiredNetworkType(allowedNetwork(c))
                 .setRequiresBatteryNotLow(true).build();
         PeriodicWorkRequest r = new PeriodicWorkRequest.Builder(SyncWorker.class, 15, TimeUnit.MINUTES)
                 .setConstraints(cons).build();
         WorkManager.getInstance(c).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, r);
         prefs(c).edit().putBoolean("enabled", true).apply();
+        watch(c);
+    }
+
+    /** Starts a sync about 30 seconds after new photos or videos appear (camera, screenshots, downloads). */
+    static void watch(Context c) {
+        if (!prefs(c).getBoolean("enabled", false)) return;
+        Constraints cons = new Constraints.Builder()
+                .addContentUriTrigger(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
+                .addContentUriTrigger(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+                .setTriggerContentUpdateDelay(30, TimeUnit.SECONDS)
+                .setTriggerContentMaxDelay(2, TimeUnit.MINUTES)
+                .build();
+        OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(WatchWorker.class).setConstraints(cons).build();
+        WorkManager.getInstance(c).enqueueUniqueWork(WATCH, ExistingWorkPolicy.REPLACE, r);
+    }
+
+    /** Fired by the media watcher: queue a sync (on the allowed network) and keep watching. */
+    public static class WatchWorker extends Worker {
+        public WatchWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
+        @NonNull @Override public Result doWork() {
+            runAuto(getApplicationContext());
+            return Result.success();
+        }
+    }
+
+    /** An automatic sync (app opened, new photos): only on the network the settings allow. */
+    public static void runAuto(Context c) {
+        if (!prefs(c).getBoolean("enabled", false)) return;
+        OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(allowedNetwork(c)).build())
+                .build();
+        WorkManager.getInstance(c).enqueueUniqueWork(AUTO, ExistingWorkPolicy.KEEP, r);
+    }
+
+    /** Called when the gallery opens: sync if the last one was more than 5 minutes ago. */
+    public static void onAppOpened(Context c) {
+        if (!prefs(c).getBoolean("enabled", false)) return;
+        watch(c);                                   // (re)arm the watcher, e.g. after an update
+        long last = prefs(c).getLong("last_auto", 0), now = System.currentTimeMillis();
+        if (now - last < 5 * 60_000) return;
+        prefs(c).edit().putLong("last_auto", now).apply();
+        runAuto(c);
     }
 
     public static void stop(Context c) {
@@ -112,6 +158,7 @@ public class SyncWorker extends Worker {
             return Result.success();
         } finally {
             LOCK.unlock();
+            watch(c);                                   // keep watching for new photos
         }
     }
 

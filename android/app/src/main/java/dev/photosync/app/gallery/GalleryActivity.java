@@ -358,6 +358,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     @Override protected void onResume() {
         super.onResume();
+        SyncWorker.onAppOpened(this);
         render();
     }
 
