@@ -83,10 +83,24 @@ public class GalleryGrid {
         });
         view.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
             @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
+                if (dragStart >= 0) {                       // hold-and-slide selection in progress
+                    int a = e.getActionMasked();
+                    if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { stopDrag(); return false; }
+                    if (a == MotionEvent.ACTION_MOVE) { dragTo(e.getX(), e.getY()); return true; }
+                    return false;
+                }
                 pinch.onTouchEvent(e);
                 return e.getPointerCount() > 1;
             }
-            @Override public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) { pinch.onTouchEvent(e); }
+            @Override public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
+                if (dragStart >= 0) {
+                    int a = e.getActionMasked();
+                    if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) stopDrag();
+                    else dragTo(e.getX(), e.getY());
+                    return;
+                }
+                pinch.onTouchEvent(e);
+            }
         });
     }
 
@@ -181,6 +195,64 @@ public class GalleryGrid {
         listener.selectionChanged(selected.size());
     }
 
+    // ------------------------------------------------------------------ hold and slide to select
+    private int dragStart = -1, dragLast = -1;
+    private boolean dragAdd;
+    private final Set<Long> dragBefore = new HashSet<>();
+    private float dragX, dragY;
+    private int autoScroll;                    // px per frame while the finger is near the top / bottom edge
+    private final Runnable scroller = new Runnable() {
+        @Override public void run() {
+            if (dragStart < 0 || autoScroll == 0) return;
+            view.scrollBy(0, autoScroll);
+            pick(dragX, dragY);
+            view.postOnAnimation(this);
+        }
+    };
+
+    private void startDrag(int pos, boolean add, Set<Long> before) {
+        dragStart = dragLast = pos;
+        dragAdd = add;
+        dragBefore.clear();
+        dragBefore.addAll(before);
+        if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+    }
+
+    private void dragTo(float x, float y) {
+        dragX = x; dragY = y;
+        float edge = Ui.dp(c, 64);
+        int was = autoScroll;
+        autoScroll = y < edge ? -(int) Math.max(4, (edge - y) / 3) : y > view.getHeight() - edge
+                ? (int) Math.max(4, (y - (view.getHeight() - edge)) / 3) : 0;
+        if (autoScroll != 0 && was == 0) view.postOnAnimation(scroller);
+        pick(x, y);
+    }
+
+    private void pick(float x, float y) {
+        View child = view.findChildViewUnder(x, Math.max(0, Math.min(view.getHeight() - 1, y)));
+        if (child == null) return;
+        int pos = view.getChildAdapterPosition(child);
+        if (pos == RecyclerView.NO_POSITION || pos == dragLast) return;
+        dragLast = pos;
+        selected.clear();
+        selected.addAll(dragBefore);
+        for (int i = Math.min(dragStart, pos); i <= Math.max(dragStart, pos) && i < rows.size(); i++) {
+            Object r = rows.get(i);
+            if (r instanceof MediaRepo.Media) {
+                long id = ((MediaRepo.Media) r).id;
+                if (dragAdd) selected.add(id); else selected.remove(id);
+            }
+        }
+        adapter.notifyDataSetChanged();
+        listener.selectionChanged(selected.size());
+    }
+
+    private void stopDrag() {
+        dragStart = dragLast = -1;
+        autoScroll = 0;
+        view.removeCallbacks(scroller);
+    }
+
     private void toggle(MediaRepo.Media m) {
         if (!selected.remove(m.id)) selected.add(m.id);
         adapter.notifyDataSetChanged();
@@ -260,7 +332,10 @@ public class GalleryGrid {
             });
             f.setOnLongClickListener(v -> {
                 if (!selecting) { selecting = true; selected.clear(); }
+                Set<Long> before = new HashSet<>(selected);
                 toggle(m);
+                int pos = getBindingAdapterPosition();      // keep holding and slide to select more
+                if (pos != RecyclerView.NO_POSITION) startDrag(pos, selected.contains(m.id), before);
                 return true;
             });
         }

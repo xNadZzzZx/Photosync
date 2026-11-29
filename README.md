@@ -216,6 +216,10 @@ Sync and settings → **On this device** → *Keep*: Everything (default), only 
 
 The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
 
+### Selecting many
+
+Hold a picture, then keep your finger down and slide across others to select them all (slide back to unselect; hold near the top or bottom edge to scroll). Starting the slide on an already selected picture unselects instead.
+
 ### Export to PDF or ZIP
 
 Select pictures → ⋮ → **Export as PDF…** (one page per photo: fitted on A4 or a page the size of the photo; high / medium / small file) or **Export as ZIP** (the original files, strongest compression; note that photos and videos are already compressed, so a ZIP is only slightly smaller). Saved in Downloads/PhotoSync, then Share or Open. Online-only photos are downloaded first.
