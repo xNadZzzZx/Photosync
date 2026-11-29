@@ -222,7 +222,7 @@ The NAS card also has **Name to show** (e.g. ZGamer), used in the status line in
 
 ### Selecting many
 
-Hold a picture, then keep your finger down and slide across others to select them all (slide back to unselect; hold near the top or bottom edge to scroll). Starting the slide on an already selected picture unselects instead.
+Hold a picture, then keep your finger down and slide across others to select them all (slide back to unselect; hold near the top or bottom edge to scroll). Once you're selecting, a sideways swipe across pictures selects too, no hold needed; swiping up and down still scrolls. Starting on an already selected picture unselects instead. The circle next to a day ("Today") selects that whole day. While selecting, the bar at the bottom has Create (collage, GIF, PDF, ZIP), Share, Move, Delete and More; **All** and **Cancel** are at the top.
 
 ### Export to PDF or ZIP
 

@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -83,6 +84,26 @@ public class GalleryGrid {
         });
         view.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
             @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
+                if (selecting && dragStart < 0 && e.getPointerCount() == 1) {     // sideways swipe selects, up/down scrolls
+                    int a = e.getActionMasked();
+                    if (a == MotionEvent.ACTION_DOWN) {
+                        downX = e.getX(); downY = e.getY();
+                        View ch = rv.findChildViewUnder(downX, downY);
+                        downPos = ch == null ? -1 : rv.getChildAdapterPosition(ch);
+                        if (downPos >= 0 && !(rows.get(downPos) instanceof MediaRepo.Media)) downPos = -1;
+                    } else if (a == MotionEvent.ACTION_MOVE && downPos >= 0) {
+                        float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                        int slop = android.view.ViewConfiguration.get(c).getScaledTouchSlop();
+                        if (dx > slop && dx > dy * 1.2f) {
+                            long id = ((MediaRepo.Media) rows.get(downPos)).id;
+                            startDrag(downPos, !selected.contains(id), new HashSet<>(selected));
+                            dragLast = -1;
+                            dragTo(e.getX(), e.getY());
+                            downPos = -1;
+                            return true;
+                        } else if (dy > slop) downPos = -1;           // scrolling
+                    }
+                }
                 if (dragStart >= 0) {                       // hold-and-slide selection in progress
                     int a = e.getActionMasked();
                     if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { stopDrag(); return false; }
@@ -196,7 +217,8 @@ public class GalleryGrid {
     }
 
     // ------------------------------------------------------------------ hold and slide to select
-    private int dragStart = -1, dragLast = -1;
+    private int dragStart = -1, dragLast = -1, downPos = -1;
+    private float downX, downY;
     private boolean dragAdd;
     private final Set<Long> dragBefore = new HashSet<>();
     private float dragX, dragY;
@@ -266,11 +288,19 @@ public class GalleryGrid {
         @Override public int getItemCount() { return rows.size(); }
 
         @NonNull @Override public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
-            if (type == 0) {
-                TextView t = Ui.label(c, "", 15, Ui.text(c), true);
-                t.setPadding(Ui.dp(c, 16), Ui.dp(c, 18), Ui.dp(c, 16), Ui.dp(c, 8));
-                t.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
-                return new RecyclerView.ViewHolder(t) {};
+            if (type == 0) {                                          // day heading (with a circle while selecting)
+                LinearLayout row = new LinearLayout(c);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(Ui.dp(c, 12), Ui.dp(c, 18), Ui.dp(c, 16), Ui.dp(c, 8));
+                row.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+                TextView circle = Ui.label(c, "", 12, 0xFF111111, true);
+                circle.setGravity(Gravity.CENTER);
+                int cs = Ui.dp(c, 22);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cs, cs);
+                clp.setMargins(0, 0, Ui.dp(c, 10), 0);
+                row.addView(circle, clp);
+                row.addView(Ui.label(c, "", 15, Ui.text(c), true));
+                return new RecyclerView.ViewHolder(row) {};
             }
             SquareFrame f = new SquareFrame(c);
             f.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
@@ -279,9 +309,46 @@ public class GalleryGrid {
 
         @Override public void onBindViewHolder(@NonNull RecyclerView.ViewHolder h, int pos) {
             Object row = rows.get(pos);
-            if (row instanceof String) { ((TextView) h.itemView).setText((String) row); return; }
+            if (row instanceof String) { bindHeader((LinearLayout) h.itemView, (String) row, pos); return; }
             ((Cell) h).bind((MediaRepo.Media) row);
         }
+    }
+
+    /** Media under the day heading at pos. */
+    private List<MediaRepo.Media> dayOf(int pos) {
+        List<MediaRepo.Media> out = new ArrayList<>();
+        for (int i = pos + 1; i < rows.size() && !(rows.get(i) instanceof String); i++) out.add((MediaRepo.Media) rows.get(i));
+        return out;
+    }
+
+    private void bindHeader(LinearLayout row, String text, int pos) {
+        TextView circle = (TextView) row.getChildAt(0);
+        ((TextView) row.getChildAt(1)).setText(text);
+        circle.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        List<MediaRepo.Media> day = dayOf(pos);
+        boolean all = !day.isEmpty();
+        for (MediaRepo.Media m : day) if (!selected.contains(m.id)) { all = false; break; }
+        circle.setText(all ? "✓" : "");
+        if (all) circle.setBackground(Ui.pill(Color.WHITE, 999));
+        else {
+            android.graphics.drawable.GradientDrawable d = Ui.pill(0, 999);
+            d.setStroke(Ui.dp(c, 2), Ui.sub(c));
+            circle.setBackground(d);
+        }
+        boolean dayAll = all;
+        if (selecting) row.setOnClickListener(v -> {         // select / unselect the whole day
+            for (MediaRepo.Media m : day) { if (dayAll) selected.remove(m.id); else selected.add(m.id); }
+            adapter.notifyDataSetChanged();
+            listener.selectionChanged(selected.size());
+        });
+        else { row.setOnClickListener(null); row.setClickable(false); }
+        row.setOnLongClickListener(v -> {                    // hold a day heading: select that whole day
+            if (!selecting) { selecting = true; selected.clear(); }
+            for (MediaRepo.Media m : day) selected.add(m.id);
+            adapter.notifyDataSetChanged();
+            listener.selectionChanged(selected.size());
+            return true;
+        });
     }
 
     private class Cell extends RecyclerView.ViewHolder {
@@ -356,11 +423,12 @@ public class GalleryGrid {
             if (m.cloud()) Ui.cloudBadge(synced); else Ui.syncBadge(synced, st);
             boolean on = selected.contains(m.id);
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
-            check.setText(on ? "✓" : "");
-            check.setBackground(on ? Ui.pill(Ui.ACCENT, 999) : ring());
-            img.setAlpha(selecting && on ? 0.75f : 1f);
-            img.setScaleX(selecting && on ? 0.9f : 1f);
-            img.setScaleY(selecting && on ? 0.9f : 1f);
+            check.setText(on ? "✓" : "");                          // white tick, like Samsung Gallery
+            check.setTextColor(0xFF111111);
+            check.setBackground(on ? Ui.pill(Color.WHITE, 999) : ring());
+            img.setAlpha(1f);
+            img.setScaleX(1f);
+            img.setScaleY(1f);
         }
 
         private android.graphics.drawable.GradientDrawable ring() {
