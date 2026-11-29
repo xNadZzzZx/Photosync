@@ -23,6 +23,8 @@ class NasTests(unittest.TestCase):
         cls.srv = F.start()
         cls.port = cls.srv.server_port
         N.QC_URL = f"http://127.0.0.1:{cls.port}/qc/{{}}"
+        N.QC_GLOBAL = f"http://127.0.0.1:{cls.port}/Serv.php"
+        N.QC_SCHEME = "http"
 
     def setUp(self):
         F.reset()
@@ -74,8 +76,18 @@ class NasTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_quickconnect_used_when_home_address_unreachable(self):
         n = self.nas().connect()
-        self.assertIn("/qc/myid", n.via)
-        self.assertTrue(n.base.endswith("/relay"))
+        self.assertEqual(n.via, f"http://127.0.0.1:{self.port}")       # the direct address QuickConnect gave
+
+    def test_quickconnect_relay_when_direct_fails(self):
+        F.CFG["DIRECT_OK"] = False                                       # ping check says "not your NAS"
+        n = self.nas().connect()
+        self.assertEqual(n.via, f"http://127.0.0.1:{self.port}")       # relay address from request_tunnel
+        self.assertTrue(n.sid)
+
+    def test_unknown_quickconnect_id(self):
+        with self.assertRaises(N.NasError) as c:
+            self.nas(quickconnect_id="nobody", lan_url="").connect()
+        self.assertIn("nobody", str(c.exception))
 
     def test_home_address_preferred(self):
         n = self.nas(lan_url=f"http://127.0.0.1:{self.port}").connect()

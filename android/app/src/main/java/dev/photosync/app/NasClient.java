@@ -34,7 +34,9 @@ public class NasClient implements Sync.Remote {
         public NeedOtpException(String m, int code) { super(m, code); }
     }
 
-    static String QC_URL = "https://%s.quickconnect.to";
+    static String QC_URL = "https://%s.quickconnect.to";          // web page; only a last resort
+    static String QC_GLOBAL = "https://global.quickconnect.to/Serv.php";
+    static String QC_SCHEME = "https";                            // tests use http
     public static String DEVICE_NAME = "Android";      // set to the phone model by the app
     static final String[][] APIS = {
             {"SYNO.API.Auth", "6"}, {"SYNO.FileStation.List", "2"}, {"SYNO.FileStation.CreateFolder", "2"},
@@ -45,7 +47,7 @@ public class NasClient implements Sync.Remote {
     private final List<String[]> candidates = new ArrayList<>();   // {url, timeoutMs}
     private final String user, password, folder;
     private final Md5Cache cache;
-    private String otp, deviceId, sid, base, via;
+    private String otp, deviceId, sid, base, via, qcId;
     private final Map<String, String[]> apis = new HashMap<>();     // api -> {path, version}
     private final Map<String, Sync.Entry> entries = new HashMap<>();
 
@@ -54,9 +56,10 @@ public class NasClient implements Sync.Remote {
         if (lanUrl != null && !lanUrl.trim().isEmpty()) candidates.add(new String[]{strip(lanUrl.trim()), "4000"});
         if (quickConnectId != null && !quickConnectId.trim().isEmpty()) {
             String q = quickConnectId.trim();
-            candidates.add(new String[]{q.contains("://") ? strip(q) : String.format(QC_URL, q), "30000"});
+            if (q.contains("://")) candidates.add(new String[]{strip(q), "30000"});
+            else qcId = q.split("\\.")[0];                         // "zgamer" or "zgamer.quickconnect.to"
         }
-        if (candidates.isEmpty()) throw new NasException("No NAS address set", 0);
+        if (candidates.isEmpty() && qcId == null) throw new NasException("No NAS address set", 0);
         this.user = user; this.password = password; this.cache = cache;
         this.deviceId = deviceId; this.otp = otp;
         this.folder = "/" + folder.replaceAll("^/+|/+$", "");
@@ -67,9 +70,95 @@ public class NasClient implements Sync.Remote {
     public String deviceId() { return deviceId; }
     public String via() { return via; }
 
+    // ------------------------------------------------------------------ QuickConnect
+    private static String postJson(String url, String body, int timeout) throws IOException {
+        HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        h.setConnectTimeout(timeout); h.setReadTimeout(timeout);
+        h.setRequestMethod("POST"); h.setDoOutput(true);
+        h.setRequestProperty("Content-Type", "application/json");
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        h.setFixedLengthStreamingMode(b.length);
+        try (OutputStream o = h.getOutputStream()) { o.write(b); }
+        try (InputStream in = h.getInputStream()) { return readAll(in); } finally { h.disconnect(); }
+    }
+
+    /** Is this address really our NAS? (it answers with the MD5 of its server ID) */
+    private static boolean pingpong(String base, String serverId, int timeout) {
+        try {
+            HttpURLConnection h = (HttpURLConnection) new URL(base + "/webman/pingpong.cgi?action=cors&quickconnect=true").openConnection();
+            h.setConnectTimeout(timeout); h.setReadTimeout(timeout);
+            String s;
+            try (InputStream in = h.getInputStream()) { s = readAll(in); } finally { h.disconnect(); }
+            JSONObject d = new JSONObject(s);
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            StringBuilder hex = new StringBuilder();
+            for (byte x : md.digest(serverId.getBytes(StandardCharsets.UTF_8))) hex.append(String.format("%02x", x));
+            return d.optBoolean("success", false) && hex.toString().equals(d.optString("ezid"));
+        } catch (Exception e) { return false; }
+    }
+
+    /** Asks QuickConnect where the NAS is, like Synology's apps: home-network names, then the
+     *  direct internet address (e.g. id.direct.quickconnect.to:port), then the relay. */
+    private List<String[]> quickConnectAddresses() throws IOException {
+        try {
+            JSONObject req = new JSONObject().put("version", 1).put("command", "get_server_info")
+                    .put("stop_when_error", false).put("stop_when_success", false)
+                    .put("id", "dsm_portal_https").put("serverID", qcId).put("is_gofile", false);
+            String url = QC_GLOBAL;
+            JSONObject info = null;
+            for (int i = 0; i < 3; i++) {
+                info = new JSONArray(postJson(url, new JSONArray().put(req).toString(), 15000)).getJSONObject(0);
+                JSONArray sites = info.optJSONArray("sites");
+                if (info.optJSONObject("server") != null || sites == null || sites.length() == 0) break;
+                url = "https://" + sites.getString(0) + "/Serv.php";
+            }
+            JSONObject server = info.optJSONObject("server");
+            if (server == null) throw new NasException("QuickConnect doesn't know the ID '" + qcId + "'", 0);
+            JSONObject service = info.optJSONObject("service"), smart = info.optJSONObject("smartdns");
+            String sid = server.optString("serverID");
+            long port = service == null ? 5001 : service.optLong("port", 5001);
+            long ext = service == null ? port : service.optLong("ext_port", port);
+            if (ext == 0) ext = port;
+            List<String[]> out = new ArrayList<>();
+            if (smart != null) {
+                JSONArray lan = smart.optJSONArray("lan");
+                if (lan != null) for (int i = 0; i < lan.length(); i++) out.add(new String[]{QC_SCHEME + "://" + lan.getString(i) + ":" + port, "3000"});
+                if (!smart.optString("host").isEmpty()) out.add(new String[]{QC_SCHEME + "://" + smart.optString("host") + ":" + ext, "6000"});
+            }
+            for (String k : new String[]{"fqdn", "ddns"}) {
+                String v = server.optString(k);
+                if (!v.isEmpty() && !v.equals("NULL")) out.add(new String[]{QC_SCHEME + "://" + v + ":" + ext, "6000"});
+            }
+            List<String[]> good = new ArrayList<>();
+            for (String[] c : out) if (pingpong(c[0], sid, Integer.parseInt(c[1]))) good.add(c);
+            if (!good.isEmpty()) return good;
+            // relay through Synology's servers: slower, but works anywhere
+            JSONObject env = info.optJSONObject("env");
+            String control = env == null ? "" : env.optString("control_host");
+            if (!control.isEmpty()) {
+                req.put("command", "request_tunnel").put("stop_when_success", true);
+                String turl = QC_SCHEME.equals("https") ? "https://" + control + "/Serv.php" : url;
+                JSONObject t = new JSONArray(postJson(turl, new JSONArray().put(req).toString(), 30000)).getJSONObject(0);
+                JSONObject svc = t.optJSONObject("service");
+                if (svc != null && svc.optLong("relay_port", 0) > 0) {
+                    String host = !svc.optString("relay_dn").isEmpty() ? svc.optString("relay_dn") : svc.optString("relay_ip");
+                    good.add(new String[]{QC_SCHEME + "://" + host + ":" + svc.optLong("relay_port", 0), "30000"});
+                }
+            }
+            return good;
+        } catch (org.json.JSONException e) {
+            throw new IOException("Unexpected QuickConnect reply", e);
+        }
+    }
+
     // ------------------------------------------------------------------ connection
     public NasClient connect() throws IOException {
         StringBuilder errors = new StringBuilder();
+        List<String[]> candidates = new ArrayList<>(this.candidates);
+        if (qcId != null) {
+            try { candidates.addAll(quickConnectAddresses()); }
+            catch (Exception e) { errors.append("QuickConnect: ").append(e.getMessage()).append(" | "); }
+        }
         StringBuilder names = new StringBuilder();
         for (String[] a : APIS) { if (names.length() > 0) names.append(','); names.append(a[0]); }
         for (String[] c : candidates) {

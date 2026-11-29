@@ -17,12 +17,13 @@ FILES = {}            # nas path -> {"data": bytes, "mtime": int}
 DIRS = {"/photo"}
 SESSIONS = set()
 TASKS = {}
-CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0}
+CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0}
+SERVER_ID = "SID-1234"
 
 
 def reset():
     FILES.clear(); DIRS.clear(); DIRS.add("/photo"); SESSIONS.clear(); TASKS.clear()
-    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0)
+    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True)
 
 
 def _paths(v):
@@ -76,6 +77,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/webman/pingpong.cgi":
+            import hashlib
+            ezid = hashlib.md5(SERVER_ID.encode()).hexdigest() if CFG["DIRECT_OK"] else "not-this-nas"
+            CFG["DIRECT_OK"] = True if CFG.get("RELAY_ONCE") else CFG["DIRECT_OK"]
+            return self.reply({"success": True, "ezid": ezid})
         if u.path.startswith("/qc/"):                      # QuickConnect relay redirect
             self.send_response(302)
             rest = u.path.split("/", 3)[3]                 # /qc/<ID>/<rest>
@@ -89,6 +95,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n)
+        if u.path == "/Serv.php":                          # QuickConnect's directory
+            req = json.loads(body)[0]
+            port = self.server.server_port
+            if req["serverID"] != "myid":
+                return self.reply([{"command": req["command"], "errno": 4, "sites": []}])
+            info = {"command": req["command"], "errno": 0, "env": {"control_host": f"127.0.0.1:{port}", "relay_region": "eu"},
+                    "server": {"serverID": SERVER_ID, "ddns": "NULL", "fqdn": "NULL", "external": {"ip": "1.2.3.4"}},
+                    "service": {"port": port, "ext_port": port},
+                    "smartdns": {"host": "127.0.0.1", "lan": []}}
+            if req["command"] == "request_tunnel":
+                info["service"].update(relay_ip="127.0.0.1", relay_port=port)
+            return self.reply([info])
         params = dict(urllib.parse.parse_qsl(u.query))
         ctype = self.headers.get("Content-Type", "")
         if ctype.startswith("multipart/form-data"):

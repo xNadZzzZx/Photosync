@@ -21,7 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .engine import Entry
 
-QC_URL = "https://{}.quickconnect.to"
+QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
+QC_GLOBAL = "https://global.quickconnect.to/Serv.php"
+QC_SCHEME = "https"                             # tests use http
 APIS = {  # api -> version we use (lowered to what the NAS offers)
     "SYNO.API.Auth": 6, "SYNO.FileStation.List": 2, "SYNO.FileStation.CreateFolder": 2,
     "SYNO.FileStation.Upload": 2, "SYNO.FileStation.Download": 2, "SYNO.FileStation.Delete": 2,
@@ -55,12 +57,16 @@ class Nas:
     def __init__(self, quickconnect_id: str, lan_url: str, user: str, password: str,
                  folder: str, state=None, device_id: str = None, otp: str = None):
         self.candidates = []
+        self.qc_id = None
         if lan_url:
             self.candidates.append((lan_url.rstrip("/"), 4))
         if quickconnect_id:
             qc = quickconnect_id.strip()
-            self.candidates.append((qc.rstrip("/") if "://" in qc else QC_URL.format(qc), 30))
-        if not self.candidates:
+            if "://" in qc:
+                self.candidates.append((qc.rstrip("/"), 30))
+            else:
+                self.qc_id = qc.split(".")[0]      # "zgamer" or "zgamer.quickconnect.to"
+        if not self.candidates and not self.qc_id:
             raise NasError("No NAS address set")
         self.user, self.password, self.otp = user, password, otp
         self.device_id = device_id
@@ -73,9 +79,76 @@ class Nas:
         self.entries: dict[str, Entry] = {}
 
     # ------------------------------------------------------------------ connection
+    # ------------------------------------------------------------------ QuickConnect
+    def _serv(self, url, body, timeout=10):
+        req = urllib.request.Request(url, json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+
+    def _pingpong(self, base, server_id, timeout=4):
+        """Is this address really our NAS? (the NAS answers with the MD5 of its server ID)"""
+        try:
+            with urllib.request.urlopen(f"{base}/webman/pingpong.cgi?action=cors&quickconnect=true", timeout=timeout) as r:
+                d = json.load(r)
+            import hashlib
+            return d.get("success") and d.get("ezid") == hashlib.md5(server_id.encode()).hexdigest()
+        except Exception:
+            return False
+
+    def quickconnect_addresses(self):
+        """Asks QuickConnect where the NAS can be reached, like Synology's own apps do:
+        home-network names first, then the direct internet address, then the relay."""
+        body = {"version": 1, "command": "get_server_info", "stop_when_error": False,
+                "stop_when_success": False, "id": "dsm_portal_https", "serverID": self.qc_id, "is_gofile": False}
+        url, info = QC_GLOBAL, None
+        for _ in range(3):
+            res = self._serv(url, [body])
+            info = res[0] if isinstance(res, list) else res
+            if info.get("server") or not info.get("sites"):
+                break
+            url = f"https://{info['sites'][0]}/Serv.php"       # this QuickConnect region knows our NAS
+        if not info or not info.get("server"):
+            raise NasError(f"QuickConnect doesn't know the ID '{self.qc_id}' (errno {info.get('errno') if info else '?'})")
+        server, service, smart = info["server"], info.get("service", {}), info.get("smartdns") or {}
+        sid = server.get("serverID", "")
+        port, ext = service.get("port", 5001), service.get("ext_port") or service.get("port", 5001)
+        out = []
+        for h in smart.get("lan", []) or []:
+            out.append((f"{QC_SCHEME}://{h}:{port}", 3))
+        if smart.get("host"):
+            out.append((f"{QC_SCHEME}://{smart['host']}:{ext}", 6))
+        for k in ("fqdn", "ddns"):
+            v = server.get(k)
+            if v and v != "NULL":
+                out.append((f"{QC_SCHEME}://{v}:{ext}", 6))
+        good = [(u, t) for u, t in out if self._pingpong(u, sid, t)]
+        if good:
+            return good
+        # relay through Synology's servers (slower, but works anywhere)
+        control = info.get("env", {}).get("control_host")
+        if control:
+            try:
+                t = self._serv(f"https://{control}/Serv.php" if QC_SCHEME == "https" else url,
+                               [dict(body, command="request_tunnel", stop_when_success=True)], timeout=30)
+                t = t[0] if isinstance(t, list) else t
+                svc = t.get("service", {})
+                host = svc.get("relay_dn") or svc.get("relay_ip")
+                if host and svc.get("relay_port"):
+                    return [(f"{QC_SCHEME}://{host}:{svc['relay_port']}", 30)]
+            except Exception:
+                pass
+        return []
+
     def connect(self):
         errors = []
-        for url, timeout in self.candidates:
+        candidates = list(self.candidates)
+        if self.qc_id:
+            try:
+                candidates += self.quickconnect_addresses()
+            except Exception as e:
+                errors.append(f"QuickConnect: {e}")
+        for url, timeout in candidates:
             try:
                 q = urllib.parse.urlencode({"api": "SYNO.API.Info", "version": 1, "method": "query",
                                             "query": ",".join(APIS)})

@@ -24,6 +24,8 @@ class CliTest(unittest.TestCase):
             F.reset()
             from photosync import nas as N, secret
             N.QC_URL = f"http://127.0.0.1:{srv.server_port}/qc/{{}}"
+            N.QC_GLOBAL = f"http://127.0.0.1:{srv.server_port}/Serv.php"
+            N.QC_SCHEME = "http"
             pc = os.path.join(tmp, "pc")
             os.makedirs(os.path.join(pc, "DCIM", "Camera"))
             with open(os.path.join(pc, "DCIM", "Camera", "a.jpg"), "wb") as f:
