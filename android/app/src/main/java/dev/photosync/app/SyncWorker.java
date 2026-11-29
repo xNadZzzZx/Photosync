@@ -282,8 +282,8 @@ public class SyncWorker extends Worker {
     private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local, Sync.Remote remote,
                                 NasClient nas, Map<String, Sync.Entry> R, SqliteState state, String name) {
         int days = Offload.keepDays(c);
-        if (days < 0) return 0;
-        long cutoff = days == 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        if (days == -1) return 0;
+        long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
         List<Sync.Action> pick = new ArrayList<>();
         for (Sync.Action a : actions) {
             if (!a.kind.equals("download") || a.path.startsWith(Locked.KEY + "/")) continue;
@@ -358,6 +358,7 @@ public class SyncWorker extends Worker {
                 try { changed.add(off.restore(r, lf.file(r.path))); back++; }
                 catch (IOException e) { failed++; log(c, "Could not bring back " + r.path + ": " + e.getMessage()); }
             }
+            if (days == -2) return "";                  // own photos stay; nothing else comes down
             if (days == -1) return back + failed == 0 ? "" : "On this device: " + back + " brought back"
                     + (failed > 0 ? ", " + failed + " not yet (see log)" : "");
             // 2. free up space: only photos that every target has, unchanged

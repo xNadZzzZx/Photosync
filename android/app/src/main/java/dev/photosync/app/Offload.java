@@ -49,11 +49,13 @@ public final class Offload extends SQLiteOpenHelper {
     }
 
     // ------------------------------------------------------------------ setting
-    /** How much stays on this device: -1 everything (default), N = photos from the last N days, 0 = nothing. */
+    /** How much stays on this device: -1 everything (default), -2 only this device's own photos (others
+     *  stay in the cloud), N = photos from the last N days, 0 = nothing. */
     public static int keepDays(Context c) { return Prefs.get(c).getInt("device_keep_days", -1); }
 
-    public static final int[] KEEP = {-1, 365, 90, 30, 0};
-    public static final String[] KEEP_NAMES = {"Everything (all photos on this device)", "Last year",
+    public static final int[] KEEP = {-1, -2, 365, 90, 30, 0};
+    public static final String[] KEEP_NAMES = {"Everything (all photos on this device)",
+            "Only this device's own photos (others stay in the cloud)", "Last year",
             "Last 3 months", "Last 30 days", "Nothing - view from the cloud"};
 
     public static String keepName(Context c) {
