@@ -204,7 +204,7 @@ or the PC. Only the photo's position is sent to Android's place-name service (to
 
 ### When it syncs
 
-On the phone: about 30 seconds after a new photo or video appears, when you open the app (if the last sync was over 5 minutes ago), right after you move or delete something, and every 15 minutes anyway. ⟳ syncs straight away. Automatic syncs follow your Wi-Fi / mobile data / roaming settings.
+On the phone: about 30 seconds after a new photo or video appears, when you open the app (if the last sync was over 5 minutes ago), right after you move or delete something, and every 15 minutes anyway. ⟳ syncs straight away. While it syncs, the bottom of the side menu (and the notification) shows e.g. *NAS: uploading 12 of 340 · 1.2 GB of 4.8 GB*. Automatic syncs follow your Wi-Fi / mobile data / roaming settings.
 
 ### Backup icon
 

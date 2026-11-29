@@ -188,10 +188,19 @@ public final class Sync {
                     + " files. Tap \"Allow deletes once\" if that is intended.");
     }
 
+    /** Told before each action starts (for "uploading 3 of 40"). */
+    public interface Progress { void at(Action next); }
+
     public static Map<String, Integer> execute(List<Action> actions, Local local, Remote remote,
                                                StateStore state, String device, String stamp, Log log) {
+        return execute(actions, local, remote, state, device, stamp, log, null);
+    }
+
+    public static Map<String, Integer> execute(List<Action> actions, Local local, Remote remote,
+                                               StateStore state, String device, String stamp, Log log, Progress progress) {
         Map<String, Integer> counts = new TreeMap<>();
         for (Action a : actions) {
+            if (progress != null) progress.at(a);
             try {
                 switch (a.kind) {
                     case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }

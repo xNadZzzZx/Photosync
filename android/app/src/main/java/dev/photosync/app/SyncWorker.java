@@ -169,8 +169,10 @@ public class SyncWorker extends Worker {
         try {
             LocalFolder local = new LocalFolder(roots, Prefs.trash(), state, files -> scanMedia(c, files));
             Sync.Remote remote;
+            progress(c, label + ": looking at the files…", 0, 0);
             if (name.equals("nas")) {
                 remote = nas = Prefs.nas(c, state, null).connect();
+                nas.listProgress = (d, t) -> progress(c, "NAS: checking files already there, " + d + " of " + t, d, t);
                 String did = nas.deviceId();
                 if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
             } else {
@@ -192,7 +194,29 @@ public class SyncWorker extends Worker {
             prefs(c).edit().putBoolean("allow_mass_delete_once_" + name, false).apply();
             String device = Build.MODEL.replace(' ', '-');
             String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new Date());
-            Map<String, Integer> counts = Sync.execute(actions, local, remote, state, device, stamp, line -> log(c, label + ": " + line));
+            long total = 0;
+            Map<String, Long> sizes = new HashMap<>();
+            for (Sync.Action a : work) {
+                long b = 0;
+                if ((a.kind.equals("upload") || a.kind.equals("conflict")) && L.containsKey(a.path)) b += L.get(a.path).size;
+                if ((a.kind.equals("download") || a.kind.equals("conflict")) && R.containsKey(a.path)) b += R.get(a.path).size;
+                sizes.put(a.kind + a.path, b);
+                total += b;
+            }
+            final long totalBytes = total;
+            final int n = work.size();
+            final long[] done = {0, 0};                 // items, bytes
+            Map<String, Integer> counts = Sync.execute(actions, local, remote, state, device, stamp,
+                    line -> log(c, label + ": " + line), a -> {
+                        if (a.kind.equals("record") || a.kind.equals("forget")) return;
+                        done[0]++;
+                        String verb = a.kind.equals("upload") ? "uploading" : a.kind.equals("download") ? "downloading"
+                                : a.kind.startsWith("delete") ? "deleting" : a.kind.startsWith("move") ? "moving" : "sorting out";
+                        String bytes = totalBytes > 0 ? " · " + size(c, done[1]) + " of " + size(c, totalBytes) : "";
+                        progress(c, label + ": " + verb + " " + done[0] + " of " + n + bytes, (int) done[0], n);
+                        Long b = sizes.get(a.kind + a.path);
+                        done[1] += b == null ? 0 : b;
+                    });
             counts.remove("record"); counts.remove("forget");
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
                     + ": " + (counts.isEmpty() ? "up to date" : counts.toString());
@@ -206,6 +230,7 @@ public class SyncWorker extends Worker {
             log(c, label + " sync failed: " + e.getMessage());
             return label + ": failed, will retry (" + e.getMessage() + ")";
         } finally {
+            progress(c, "", 0, 0);
             if (nas != null) nas.logout();
             state.close();
         }
@@ -222,11 +247,32 @@ public class SyncWorker extends Worker {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Photo sync", NotificationManager.IMPORTANCE_LOW));
     }
 
+    private static String size(Context c, long b) { return android.text.format.Formatter.formatShortFileSize(c, b); }
+
+    private long lastProgress;
+
+    /** Live "uploading 3 of 40 · 12 MB of 300 MB" for the gallery and the notification (twice a second at most). */
+    private void progress(Context c, String text, int done, int total) {
+        long now = System.currentTimeMillis();
+        if (!text.isEmpty() && done > 0 && done < total && now - lastProgress < 500) return;
+        lastProgress = now;
+        prefs(c).edit().putString("progress", text).putLong("progress_at", now).apply();
+        if (text.isEmpty()) return;
+        ensureChannel(c);
+        Notification.Builder nb = new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("PhotoSync").setContentText(text)
+                .setOnlyAlertOnce(true).setOngoing(true);
+        if (total > 0) nb.setProgress(total, done, false);
+        try { setForegroundAsync(new ForegroundInfo(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)); }
+        catch (Exception ignored) {}
+    }
+
     private static ForegroundInfo foregroundInfo(Context c) {
         ensureChannel(c);
         Notification n = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("PhotoSync").setContentText("Syncing photos with Google Drive")
+                .setContentTitle("PhotoSync").setContentText("Syncing photos")
                 .setOngoing(true).build();
         return new ForegroundInfo(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     }

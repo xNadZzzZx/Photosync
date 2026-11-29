@@ -151,10 +151,35 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
                 v -> { closeOverlay(); startActivity(new Intent(this, SyncSettingsActivity.class)); }));
         String version = "";
         try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        this.version = version;
+        showStatus();
+    }
+
+    private String version = "";
+
+    /** Bottom-left: live progress while syncing ("NAS: uploading 3 of 40 · 12 MB of 300 MB"), else the last result. */
+    private void showStatus() {
+        if (panelStatus == null) return;
+        String prog = Prefs.get(this).getString("progress", "");
+        boolean fresh = System.currentTimeMillis() - Prefs.get(this).getLong("progress_at", 0) < 15 * 60_000;
+        if (!prog.isEmpty() && fresh) {           // (an old line left by a sync that was stopped is ignored)
+            panelStatus.setText("⟳ " + prog + "\n\nVersion " + version);
+            panelStatus.setTextColor(0xFF4C8DFF);
+            return;
+        }
         String st = Prefs.get(this).getString("status", "Not synced yet");
         boolean bad = st.contains("failed") || st.contains("paused") || st.contains("needs");
         panelStatus.setText((bad ? "⚠ " : "") + st + "\n\nVersion " + version);
         panelStatus.setTextColor(bad ? 0xFFE5484D : Ui.sub(this));
+    }
+
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener statusListener = (sp, key) -> {
+        if ("progress".equals(key) || "status".equals(key)) runOnUiThread(this::showStatus);
+    };
+
+    @Override protected void onPause() {
+        Prefs.get(this).unregisterOnSharedPreferenceChangeListener(statusListener);
+        super.onPause();
     }
 
     private View item(String name, String count, boolean on, View.OnClickListener l) {
@@ -358,6 +383,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     @Override protected void onResume() {
         super.onResume();
+        Prefs.get(this).registerOnSharedPreferenceChangeListener(statusListener);
+        showStatus();
         SyncWorker.onAppOpened(this);
         render();
     }

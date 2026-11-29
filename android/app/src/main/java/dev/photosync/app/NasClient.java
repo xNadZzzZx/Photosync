@@ -344,6 +344,10 @@ public class NasClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
+    /** Told while the NAS works out fingerprints of files it hasn't seen before. */
+    public interface ListProgress { void at(int done, int total); }
+    public volatile ListProgress listProgress;
+
     interface Md5Fallback { String get() throws IOException; }
 
     String md5Of(String nasPath) throws IOException { return md5Of(nasPath, null); }
@@ -420,7 +424,9 @@ public class NasClient implements Sync.Remote {
             String m = cache == null ? null : cache.remoteMd5((String) x[0], (Long) x[1], (Long) x[2]);
             if (m != null) md5s.put((String) x[0], m); else todo.add(x);
         }
+        int checked = 0;
         for (Object[] x : todo) {                    // one at a time: parallel MD5 tasks make DSM lose some (599)
+            if (listProgress != null) listProgress.at(checked++, todo.size());
             String m = md5Of(abs((String) x[0]));
             md5s.put((String) x[0], m);
             if (cache != null) cache.cacheRemoteMd5((String) x[0], (Long) x[1], (Long) x[2], m);
