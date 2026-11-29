@@ -135,6 +135,14 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 1));
         lp.setMargins(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10));
         panelItems.addView(line, lp);
+        List<String> shots = new ArrayList<>();
+        for (MediaRepo.Media m : vis) if (Cleanup.isScreenshot(m)) shots.add(m.file.getPath());
+        if (!shots.isEmpty()) panelItems.addView(item("Screenshots", String.valueOf(shots.size()), false,
+                v -> { closeOverlay(); MediaListActivity.open(this, "Screenshots", shots); }));
+        panelItems.addView(item("Locked album", "🔒", false,
+                v -> { closeOverlay(); startActivity(new Intent(this, LockedActivity.class)); }));
+        panelItems.addView(item("Clean up", "", false,
+                v -> { closeOverlay(); startActivity(new Intent(this, CleanupActivity.class)); }));
         panelItems.addView(item("Map", "", false,
                 v -> { closeOverlay(); startActivity(new Intent(this, MapActivity.class)); }));
         panelItems.addView(item("Recycle bin", String.valueOf(Actions.trashed().size()), false,

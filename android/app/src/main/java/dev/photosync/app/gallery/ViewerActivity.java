@@ -38,12 +38,15 @@ public class ViewerActivity extends Activity {
     private LinearLayout top, bottom;
     private TextView when, fav;
     private boolean chrome = true;
+    private boolean locked;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (items.isEmpty()) { finish(); return; }
+        locked = getIntent().getBooleanExtra("locked", false);
+        if (locked) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         FrameLayout root = new FrameLayout(this);
@@ -115,6 +118,10 @@ public class ViewerActivity extends Activity {
         pm.getMenu().add(0, 8, 7, "Open with…");
         pm.getMenu().add(0, 10, 7, "Edit in another app…");
         pm.getMenu().add(0, 9, 8, slideshow ? "Stop slideshow" : "Slideshow");
+        if (!locked) {
+            pm.getMenu().add(0, 11, 4, "Tags and note…");
+            pm.getMenu().add(0, 12, 6, "Move to Locked album");
+        }
         pm.setOnMenuItemClickListener(it -> {
             switch (it.getItemId()) {
                 case 1: details(); break;
@@ -133,10 +140,64 @@ public class ViewerActivity extends Activity {
                 case 8: Actions.openWith(this, m); break;
                 case 9: setSlideshow(!slideshow); break;
                 case 10: Actions.edit(this, m); break;
+                case 11: tagsAndNote(); break;
+                case 12: Locked.moveIn(this, Collections.singletonList(m), () -> refreshCurrent(m)); break;
             }
             return true;
         });
         pm.show();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (locked && !Locked.isOpen()) finish();          // locked again while away: back to the unlock screen
+    }
+
+    @Override protected void onStop() {
+        if (locked) Locked.left();
+        super.onStop();
+    }
+
+    /** Tags (comma separated) and a free-text note; both are searchable. */
+    private void tagsAndNote() {
+        MediaRepo.Media m = current();
+        dev.photosync.app.analysis.AnalysisDb adb = dev.photosync.app.analysis.AnalysisDb.get(this);
+        String path = m.file.getPath();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, Ui.dp(this, 8), pad, 0);
+        android.widget.EditText tags = new android.widget.EditText(this);
+        tags.setHint("Tags, separated by commas (e.g. holiday, grandma)");
+        tags.setText(String.join(", ", adb.tagsOf(path)));
+        android.widget.EditText note = new android.widget.EditText(this);
+        note.setHint("Note");
+        note.setMinLines(2);
+        note.setText(adb.noteOf(path));
+        box.addView(tags);
+        box.addView(note);
+        List<String> known = adb.allTags();
+        if (!known.isEmpty()) {
+            TextView hint = Ui.label(this, "Used before: " + String.join(", ", known.subList(0, Math.min(15, known.size()))),
+                    12, Ui.sub(this), false);
+            hint.setOnClickListener(v -> {
+                String[] arr = known.toArray(new String[0]);
+                new AlertDialog.Builder(this).setItems(arr, (d, w) -> {
+                    String cur = tags.getText().toString().trim();
+                    tags.setText(cur.isEmpty() ? arr[w] : cur + ", " + arr[w]);
+                }).show();
+            });
+            box.addView(hint);
+        }
+        new AlertDialog.Builder(this).setTitle("Tags and note").setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    List<String> t = new ArrayList<>();
+                    for (String x : tags.getText().toString().split(",")) if (!x.trim().isEmpty()) t.add(x.trim());
+                    adb.setTags(path, t);
+                    adb.setNote(path, note.getText().toString().trim());
+                    Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+                }).show();
     }
 
     @Override protected void onActivityResult(int req, int res, android.content.Intent data) {
@@ -241,6 +302,10 @@ public class ViewerActivity extends Activity {
         if (!places.isEmpty()) s.append("\nPlace: ").append(String.join(", ", places.subList(0, Math.min(4, places.size()))));
         if (!names.isEmpty()) s.append("\nPeople: ").append(String.join(", ", names));
         if (!things.isEmpty()) s.append("\nFound: ").append(String.join(", ", things));
+        List<String> tagList = adb.tagsOf(m.file.getPath());
+        if (!tagList.isEmpty()) s.append("\nTags: ").append(String.join(", ", tagList));
+        String noteText = adb.noteOf(m.file.getPath());
+        if (noteText != null && !noteText.isEmpty()) s.append("\nNote: ").append(noteText);
         s.append("\nAlbum: ").append(m.file.getParentFile().getName());
         s.append("\nSynced as: ").append(String.valueOf(Actions.syncPath(this, m.file)));
         new AlertDialog.Builder(this).setTitle("Details").setMessage(s.toString()).setPositiveButton("OK", null).show();

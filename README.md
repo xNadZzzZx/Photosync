@@ -202,6 +202,13 @@ Faces and things are found on the phone or tablet; nothing is uploaded, and none
 or the PC. Only the photo's position is sent to Android's place-name service (to get "Rzeszów" from the numbers).
 **Sync and settings → Delete all face and search data** removes it all.
 
+### Clean up, Locked album, tags
+
+- **Clean up** (side menu) looks for exact copies, look-alike shots taken close together, blurry and very dark photos, videos over 100 MB and screenshots. Tap a card to review. In copies and look-alikes the best one in each row is kept and the rest are ticked; tap a picture to change, hold it to view it big. Nothing is deleted until you press the button, and deleted items go to the Recycle bin (30 days).
+- **Locked album** (side menu, or ⋮ → *Move to Locked album* in the viewer or a selection) opens only with your fingerprint, face or screen lock and locks again a minute after you leave. Locked items don't appear in the gallery, search, People or other apps, and screenshots of them are blocked. Backup is on by default: they're kept in a `Locked` folder on Google Drive / the NAS / your PC (note: on the PC that folder is a normal folder). Turn it off with ⚙ in the Locked album; the copies elsewhere then go to their Recycle Bins.
+- **Tags and notes**: viewer ⋮ → *Tags and note…*, or select several → ⋮ → *Add tag…*. Search finds tags and note text. They're shown in Details.
+- **Screenshots** has its own entry in the side menu.
+
 ### Mobile data
 
 In **Sync and settings → Background sync**: Wi-Fi only by default. **Also sync over mobile data** and

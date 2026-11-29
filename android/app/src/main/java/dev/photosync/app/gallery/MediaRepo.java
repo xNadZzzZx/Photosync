@@ -68,10 +68,21 @@ public final class MediaRepo {
         Map<String, Row> index = index(c);
         List<Media> out = new ArrayList<>();
         List<String> toIndex = new ArrayList<>();
-        for (File root : Prefs.folders(c).values()) walk(root, false, index, out, toIndex);
+        for (File root : Prefs.folders(c).values()) {
+            if (root.equals(Locked.dir())) continue;              // shown only in the Locked album
+            walk(root, false, index, out, toIndex);
+        }
         synchronized (ASKED) { toIndex.removeAll(ASKED); ASKED.addAll(toIndex); }
         if (!toIndex.isEmpty())     // tell Android about files it has missed (once each); the gallery refreshes when it's done
             MediaScannerConnection.scanFile(c, toIndex.toArray(new String[0]), null, null);
+        out.sort((a, b) -> Long.compare(b.date, a.date));
+        return out;
+    }
+
+    /** Items in one folder that Android doesn't index (the Locked album), newest first. */
+    public static List<Media> loadFolder(File dir) {
+        List<Media> out = new ArrayList<>();
+        walk(dir, true, new HashMap<>(), out, new ArrayList<>());
         out.sort((a, b) -> Long.compare(b.date, a.date));
         return out;
     }

@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
@@ -42,6 +43,9 @@
         <activity android:name=".gallery.EditorActivity" android:configChanges="orientation|screenSize|screenLayout" />
         <activity android:name=".gallery.TrimActivity" android:configChanges="orientation|screenSize|screenLayout" />
         <activity android:name=".gallery.CreateActivity" />
+        <activity android:name=".gallery.CleanupActivity" />
+        <activity android:name=".gallery.GroupsActivity" />
+        <activity android:name=".gallery.LockedActivity" />
         <activity
             android:name=".gallery.PlayerActivity"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"

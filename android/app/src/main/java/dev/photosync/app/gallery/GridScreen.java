@@ -41,6 +41,9 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
     /** Called on the main thread with fresh data. */
     protected abstract void show(List<MediaRepo.Media> all);
 
+    /** Loads the items (off the main thread). */
+    protected List<MediaRepo.Media> fetch() { return MediaRepo.load(this); }
+
     /** Normal (not selecting) title-bar actions. */
     protected abstract void normalBar();
 
@@ -76,7 +79,7 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
 
     protected void reload() {
         IO.execute(() -> {
-            List<MediaRepo.Media> fresh = MediaRepo.load(this);
+            List<MediaRepo.Media> fresh = fetch();
             SyncStatus.refresh(this);
             main.post(() -> { all = fresh; loaded = true; show(fresh); });
         });
@@ -108,12 +111,16 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
             pm.getMenu().add(0, 6, 2, "Make GIF (2–40 photos)");
             pm.getMenu().add(0, 3, 2, "Add to Favourites");
             pm.getMenu().add(0, 4, 3, "Remove from Favourites");
+            pm.getMenu().add(0, 7, 4, "Add tag…");
+            pm.getMenu().add(0, 8, 5, "Move to Locked album");
             pm.setOnMenuItemClickListener(it -> {
                 switch (it.getItemId()) {
                     case 1: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), false, this::afterChange); break;
                     case 2: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), true, this::afterChange); break;
                     case 3: Actions.favourite(this, sel, true); afterChange(); break;
                     case 4: Actions.favourite(this, sel, false); afterChange(); break;
+                    case 7: addTag(sel); break;
+                    case 8: Locked.moveIn(this, sel, this::afterChange); break;
                     case 5: case 6: {
                         List<MediaRepo.Media> photos = new ArrayList<>();
                         for (MediaRepo.Media m : sel) if (!m.video) photos.add(m);
@@ -133,6 +140,28 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
             pm.show();
         });
         actions.addView(more);
+    }
+
+    private void addTag(List<MediaRepo.Media> sel) {
+        dev.photosync.app.analysis.AnalysisDb adb = dev.photosync.app.analysis.AnalysisDb.get(this);
+        android.widget.AutoCompleteTextView in = new android.widget.AutoCompleteTextView(this);
+        in.setHint("Tag (e.g. holiday)");
+        in.setThreshold(1);
+        in.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, adb.allTags()));
+        FrameLayout box = new FrameLayout(this);
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, Ui.dp(this, 8), pad, 0);
+        box.addView(in);
+        new android.app.AlertDialog.Builder(this).setTitle("Add a tag to " + sel.size()).setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Add", (d, w) -> {
+                    String t = in.getText().toString().trim();
+                    if (t.isEmpty()) return;
+                    for (MediaRepo.Media m : sel) adb.addTag(m.file.getPath(), t);
+                    android.widget.Toast.makeText(this, "Tagged " + sel.size() + " with \"" + t + "\" — search for it any time",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    grid().endSelection();
+                }).show();
     }
 
     protected void afterChange() {
