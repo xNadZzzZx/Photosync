@@ -53,6 +53,10 @@ public class AnalyzeWorker extends Worker {
         long t0 = System.currentTimeMillis();
         try (Analyzer an = new Analyzer(c)) {
             AnalysisDb db = AnalysisDb.get(c);
+            if (!Prefs.get(c).getBoolean("analysis_retry_v2", false)) {     // photos that failed silently before: again
+                db.forgetEmpty();
+                Prefs.get(c).edit().putBoolean("analysis_retry_v2", true).apply();
+            }
             List<MediaRepo.Media> photos = new ArrayList<>();
             Set<String> paths = new HashSet<>();
             for (MediaRepo.Media m : MediaRepo.load(c)) if (!m.video && !m.cloud()) { photos.add(m); paths.add(m.file.getPath()); }
@@ -61,18 +65,29 @@ public class AnalyzeWorker extends Worker {
             List<MediaRepo.Media> todo = new ArrayList<>();
             for (MediaRepo.Media m : photos)
                 if (!done.contains(m.file.getPath() + "|" + m.file.lastModified())) todo.add(m);
-            int total = photos.size(), finished = total - todo.size(), n = 0;
+            int total = photos.size(), finished = total - todo.size(), n = 0, failedInRow = 0, failed = 0;
+            String problem = null;
             for (MediaRepo.Media m : todo) {
                 if (isStopped() || !on(c)) break;
                 if (System.currentTimeMillis() - t0 > BATCH_MS) break;
-                try { an.analyze(m.file); } catch (Exception e) {
-                    // unreadable/corrupt file: remember it so it isn't retried every time
+                try { an.analyze(m.file); failedInRow = 0; n++; }
+                catch (Analyzer.Unreadable e) {            // corrupt / unsupported file: don't retry it every time
                     db.save(m.file.getPath(), m.file.lastModified(), Collections.emptyMap(), Collections.emptyList());
+                    n++;
+                } catch (Exception e) {                     // a real problem: not marked done, so it's tried again
+                    failed++; failedInRow++;
+                    problem = e.getMessage();
+                    if (failedInRow >= 8) {
+                        dev.photosync.app.SyncWorker.log(c, "People: stopped, " + problem);
+                        break;
+                    }
                 }
-                n++;
-                if (n % 10 == 0) progress(c, "Looked at " + (finished + n) + " of " + total + " photos…");
+                if (n % 10 == 0) progress(c, "Looked at " + (finished + n) + " of " + total + " photos · "
+                        + db.faceCount() + " faces found…");
             }
-            boolean more = finished + n < total;
+            if (problem != null) Prefs.get(c).edit().putString("analysis_problem", problem).apply();
+            else if (n > 0) Prefs.get(c).edit().remove("analysis_problem").apply();
+            boolean more = finished + n < total && failedInRow < 8;
 
             // where photos were taken (needs the internet; positions close together share one lookup)
             boolean placesPending = false;
@@ -90,9 +105,11 @@ public class AnalyzeWorker extends Worker {
                 Translations.fill(db, t0 + BATCH_MS);
             more |= placesPending;
 
-            progress(c, finished + n < total ? "Looked at " + (finished + n) + " of " + total + " photos…"
-                    : placesPending ? "Finding where photos were taken…"
-                    : "All " + total + " photos looked at" + (an.canRecogniseFaces() ? "" : " (face recognition missing in this build)"));
+            String faces = " · " + db.faceCount() + " faces found";
+            progress(c, (finished + n < total ? "Looked at " + (finished + n) + " of " + total + " photos" + faces + "…"
+                    : placesPending ? "All photos looked at" + faces + ". Finding where photos were taken…"
+                    : "All " + total + " photos looked at" + faces + (an.canRecogniseFaces() ? "" : " (face recognition missing in this build)"))
+                    + (failed > 0 ? "\n⚠ " + failed + " couldn't be looked at: " + problem + (failedInRow >= 8 ? " (will try again later)" : "") : ""));
             if (more && !isStopped() && on(c))       // carry on with the next batch
                 WorkManager.getInstance(c).enqueueUniqueWork(NAME, ExistingWorkPolicy.APPEND_OR_REPLACE,
                         new OneTimeWorkRequest.Builder(AnalyzeWorker.class)

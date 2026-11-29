@@ -185,6 +185,16 @@ public class AnalysisDb extends SQLiteOpenHelper {
         return out;
     }
 
+    /** Photos recorded as looked at but with nothing found (e.g. a scan that failed): look at them again. */
+    public synchronized int forgetEmpty() {
+        return getWritableDatabase().delete("analyzed",
+                "path NOT IN (SELECT path FROM labels) AND path NOT IN (SELECT path FROM faces)", null);
+    }
+
+    public synchronized int faceCount() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM faces", null)) { return c.moveToFirst() ? c.getInt(0) : 0; }
+    }
+
     public synchronized int analyzedCount() {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analyzed", null)) {
             return c.moveToFirst() ? c.getInt(0) : 0;

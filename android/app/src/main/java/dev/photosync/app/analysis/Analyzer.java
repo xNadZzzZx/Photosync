@@ -48,13 +48,24 @@ public final class Analyzer implements AutoCloseable {
 
     public static File faceThumb(Context c, long faceId) { return new File(new File(c.getFilesDir(), "faces"), faceId + ".jpg"); }
 
+    /** What went wrong last (shown on the People screen), or null. */
+    public String lastError;
+
+    /** The picture itself can't be read: remember it so it isn't retried every time. */
+    public static final class Unreadable extends java.io.IOException {
+        Unreadable(Throwable t) { super("unreadable: " + t.getMessage(), t); }
+    }
+
     public void analyze(File file) throws Exception {
-        Bitmap bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (d, info, src) -> {
-            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-            int w = info.getSize().getWidth(), h = info.getSize().getHeight();
-            float f = Math.min(1f, (float) MAX_SIDE / Math.max(w, h));
-            if (f < 1f) d.setTargetSize(Math.max(1, Math.round(w * f)), Math.max(1, Math.round(h * f)));
-        });
+        Bitmap bmp;
+        try {
+            bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (d, info, src) -> {
+                d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                float f = Math.min(1f, (float) MAX_SIDE / Math.max(w, h));
+                if (f < 1f) d.setTargetSize(Math.max(1, Math.round(w * f)), Math.max(1, Math.round(h * f)));
+            });
+        } catch (Exception e) { throw new Unreadable(e); }
         if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
             Bitmap c2 = bmp.copy(Bitmap.Config.ARGB_8888, false);
             bmp.recycle();
@@ -63,11 +74,15 @@ public final class Analyzer implements AutoCloseable {
         try {
             InputImage img = InputImage.fromBitmap(bmp, 0);
             Map<String, Float> labels = new LinkedHashMap<>();
-            for (ImageLabel l : Tasks.await(labeler.process(img), 30, TimeUnit.SECONDS)) labels.put(l.getText(), l.getConfidence());
+            String labelErr = null, faceErr = null;
+            try {
+                for (ImageLabel l : Tasks.await(labeler.process(img), 30, TimeUnit.SECONDS)) labels.put(l.getText(), l.getConfidence());
+            } catch (Exception e) { labelErr = "things: " + why(e); }
 
             List<AnalysisDb.Face> faces = new ArrayList<>();
             List<Bitmap> crops = new ArrayList<>();
-            if (net != null) {
+            if (net == null) faceErr = "face recognition is missing in this build";
+            else try {
                 for (Face f : Tasks.await(detector.process(img), 30, TimeUnit.SECONDS)) {
                     Rect r = f.getBoundingBox();
                     if (r.width() < 48 || r.height() < 48) continue;          // too small to recognise
@@ -80,7 +95,15 @@ public final class Analyzer implements AutoCloseable {
                     faces.add(face);
                     crops.add(crop);
                 }
+            } catch (Exception e) {
+                faceErr = "faces: " + why(e);
+                for (Bitmap b : crops) b.recycle();
+                faces.clear(); crops.clear();
             }
+            lastError = faceErr != null ? faceErr : labelErr;
+            if (labelErr != null && (faceErr != null || net == null))
+                throw new Exception(lastError);                // nothing worked: try this photo again later
+            if (faceErr != null && net != null) throw new Exception(faceErr);
             db.save(file.getPath(), file.lastModified(), labels, faces);
             for (int i = 0; i < faces.size(); i++) {
                 AnalysisDb.Face f = faces.get(i);
@@ -91,6 +114,11 @@ public final class Analyzer implements AutoCloseable {
         } finally {
             bmp.recycle();
         }
+    }
+
+    private static String why(Throwable e) {
+        Throwable t = e instanceof java.util.concurrent.ExecutionException && e.getCause() != null ? e.getCause() : e;
+        return t.getClass().getSimpleName() + (t.getMessage() != null ? ": " + t.getMessage() : "");
     }
 
     /** Square crop around the face with a little room, like a passport photo. */

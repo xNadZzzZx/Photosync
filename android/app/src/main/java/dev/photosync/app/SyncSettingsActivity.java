@@ -159,11 +159,20 @@ public class SyncSettingsActivity extends Activity {
         small(c, "Shared copies are sent without the GPS position. Your own photos keep it.");
 
         // ---- People and things
-        c = section(col, "👤", "People, things and places", () -> dev.photosync.app.analysis.AnalyzeWorker.on(this) ? "On (on this device only)" : "Off");
+        c = section(col, "👤", "People, things and places", () -> {
+            if (!dev.photosync.app.analysis.AnalyzeWorker.on(this)) return "Off - turn on to find faces";
+            String p = dev.photosync.app.analysis.AnalyzeWorker.progress(this);
+            return "On · " + (p.isEmpty() ? "starting…" : p.split("\n")[0]);
+        });
         small(c, "Finds faces (so you can name people), things like dogs or beaches, and where a photo was taken, for search in "
                 + "Polish or English. Runs on this device; only place names are looked up online.");
         CompoundButton ai = toggle(c, "Find people, things and places", dev.photosync.app.analysis.AnalyzeWorker.on(this));
         ai.setOnCheckedChangeListener((btn, on) -> { dev.photosync.app.analysis.AnalyzeWorker.setOn(this, on); refreshSummaries(); });
+        c.addView(Ui.button(this, "Look through new photos now", false, v -> {
+            if (!dev.photosync.app.analysis.AnalyzeWorker.on(this)) { toast("Turn it on first"); return; }
+            dev.photosync.app.analysis.AnalyzeWorker.scanNow(this);
+            toast("Looking through your photos…");
+        }), wrap());
         TextView del = Ui.button(this, "Delete all face and search data", false, v -> new android.app.AlertDialog.Builder(this)
                 .setMessage("Delete everything PhotoSync found (faces, names, things)? Your photos are not touched.")
                 .setNegativeButton("Cancel", null)
