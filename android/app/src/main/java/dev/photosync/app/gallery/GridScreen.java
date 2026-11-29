@@ -113,6 +113,8 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
             pm.getMenu().add(0, 4, 3, "Remove from Favourites");
             pm.getMenu().add(0, 7, 4, "Add tag…");
             pm.getMenu().add(0, 8, 5, "Move to Locked album");
+            pm.getMenu().add(0, 9, 6, "Export as PDF…");
+            pm.getMenu().add(0, 10, 7, "Export as ZIP");
             pm.setOnMenuItemClickListener(it -> {
                 switch (it.getItemId()) {
                     case 1: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), false, this::afterChange); break;
@@ -121,6 +123,8 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
                     case 4: Actions.favourite(this, sel, false); afterChange(); break;
                     case 7: addTag(sel); break;
                     case 8: Locked.moveIn(this, sel, this::afterChange); break;
+                    case 9: Export.pdf(this, sel); break;
+                    case 10: Export.zip(this, sel); break;
                     case 5: case 6: {
                         List<MediaRepo.Media> photos = new ArrayList<>();
                         for (MediaRepo.Media m : sel) if (!m.video && !m.cloud()) photos.add(m);

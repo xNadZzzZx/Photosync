@@ -216,6 +216,10 @@ Sync and settings → **On this device** → *Keep*: Everything (default), only 
 
 The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
 
+### Export to PDF or ZIP
+
+Select pictures → ⋮ → **Export as PDF…** (one page per photo: fitted on A4 or a page the size of the photo; high / medium / small file) or **Export as ZIP** (the original files, strongest compression; note that photos and videos are already compressed, so a ZIP is only slightly smaller). Saved in Downloads/PhotoSync, then Share or Open. Online-only photos are downloaded first.
+
 ### Drawing (S Pen or finger)
 
 In the viewer tap **Draw** (or Edit → *Draw*). Pick a colour, then Pen, Highlighter or Eraser, and the size. With the S Pen, pressing harder makes the pen line thicker. *Finger: off* makes only the S Pen draw, so a resting hand leaves no marks. ↶ Undo and Clear only touch your drawing, never the photo. Save keeps a copy (or replaces the original, which goes to the Recycle bin).
