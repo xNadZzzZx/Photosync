@@ -104,6 +104,8 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
             if (sel.isEmpty()) return;
             android.widget.PopupMenu pm = new android.widget.PopupMenu(this, more);
             pm.getMenu().add(0, 2, 1, "Copy to album");
+            pm.getMenu().add(0, 5, 2, "Make collage (2–6 photos)");
+            pm.getMenu().add(0, 6, 2, "Make GIF (2–40 photos)");
             pm.getMenu().add(0, 3, 2, "Add to Favourites");
             pm.getMenu().add(0, 4, 3, "Remove from Favourites");
             pm.setOnMenuItemClickListener(it -> {
@@ -112,6 +114,19 @@ public abstract class GridScreen extends Activity implements GalleryGrid.Listene
                     case 2: Actions.chooseAlbum(this, sel, MediaRepo.albums(this, all), true, this::afterChange); break;
                     case 3: Actions.favourite(this, sel, true); afterChange(); break;
                     case 4: Actions.favourite(this, sel, false); afterChange(); break;
+                    case 5: case 6: {
+                        List<MediaRepo.Media> photos = new ArrayList<>();
+                        for (MediaRepo.Media m : sel) if (!m.video) photos.add(m);
+                        int max = it.getItemId() == 5 ? 6 : 40;
+                        if (photos.size() < 2 || photos.size() > max) {
+                            android.widget.Toast.makeText(this, "Select 2–" + max + " photos (not videos)", android.widget.Toast.LENGTH_SHORT).show();
+                            break;
+                        }
+                        CreateActivity.picked = photos;
+                        startActivity(new Intent(this, CreateActivity.class).putExtra("kind", it.getItemId() == 5 ? "collage" : "gif"));
+                        grid().endSelection();
+                        break;
+                    }
                 }
                 return true;
             });

@@ -16,7 +16,8 @@
         android:roundIcon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.DayNight"
         android:allowBackup="false"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        android:largeHeap="true">
         <!-- cleartext only matters for an optional http:// home address of the NAS;
              QuickConnect and Google always use HTTPS -->
 
@@ -38,6 +39,9 @@
         <activity android:name=".gallery.PersonActivity" />
         <activity android:name=".gallery.MediaListActivity" />
         <activity android:name=".gallery.MapActivity" />
+        <activity android:name=".gallery.EditorActivity" android:configChanges="orientation|screenSize|screenLayout" />
+        <activity android:name=".gallery.TrimActivity" android:configChanges="orientation|screenSize|screenLayout" />
+        <activity android:name=".gallery.CreateActivity" />
         <activity
             android:name=".gallery.PlayerActivity"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"

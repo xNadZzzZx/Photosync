@@ -72,7 +72,11 @@ public class ViewerActivity extends Activity {
             Actions.favourite(this, Collections.singletonList(current()), on);
             title();
         });
-        addBottom("Edit", v -> Actions.edit(this, current()));
+        addBottom("Edit", v -> {
+            MediaRepo.Media m = current();
+            startActivityForResult(new android.content.Intent(this, m.video ? TrimActivity.class : EditorActivity.class)
+                    .putExtra("path", m.file.getPath()), 77);
+        });
         addBottom("Share", v -> Actions.share(this, Collections.singletonList(current())));
         addBottom("Delete", v -> Actions.confirmDelete(this, Collections.singletonList(current()), this::removeCurrent));
         TextView more = addBottom("⋮", null);
@@ -109,6 +113,7 @@ public class ViewerActivity extends Activity {
         pm.getMenu().add(0, 6, 5, "Copy to album");
         if (!m.video) pm.getMenu().add(0, 7, 6, "Set as wallpaper / contact photo");
         pm.getMenu().add(0, 8, 7, "Open with…");
+        pm.getMenu().add(0, 10, 7, "Edit in another app…");
         pm.getMenu().add(0, 9, 8, slideshow ? "Stop slideshow" : "Slideshow");
         pm.setOnMenuItemClickListener(it -> {
             switch (it.getItemId()) {
@@ -127,10 +132,20 @@ public class ViewerActivity extends Activity {
                 case 7: Actions.setAs(this, m); break;
                 case 8: Actions.openWith(this, m); break;
                 case 9: setSlideshow(!slideshow); break;
+                case 10: Actions.edit(this, m); break;
             }
             return true;
         });
         pm.show();
+    }
+
+    @Override protected void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 77 && res == RESULT_OK && !items.isEmpty()) {
+            MediaRepo.Media m = current();
+            if (!m.file.exists()) refreshCurrent(m);           // replaced: show the edited picture
+            else { Thumbs.clear(); pager.getAdapter().notifyItemChanged(pager.getCurrentItem()); }
+        }
     }
 
     /** After a rename or move: show the same picture under its new name/album. */

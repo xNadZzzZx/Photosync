@@ -154,6 +154,13 @@ public final class MediaRepo {
         return out;
     }
 
+    /** A Media for a file the index may not know (e.g. one about to be replaced). */
+    public static Media fileOnly(File f) {
+        String e = ext(f.getName());
+        return new Media(-(f.getPath().hashCode() & 0x7fffffffL) - 1, Uri.fromFile(f), false, f, f.getName(),
+                f.lastModified(), f.length(), 0, 0, VIDEO.contains(e), 0);
+    }
+
     /** The list currently shown, handed to the full-screen viewer. */
     public static List<Media> viewing = new ArrayList<>();
 }
