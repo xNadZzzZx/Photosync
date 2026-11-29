@@ -17,6 +17,93 @@ public class CropView extends View {
     public boolean cropping;
     /** Crop frame as fractions of the picture (0..1). */
     public final RectF crop = new RectF(0, 0, 1, 1);
+
+    // ------------------------------------------------------------------ drawing (S Pen or finger)
+    /** One line: points as fractions of the (cropped) picture, width as a fraction of its width. */
+    public static final class Stroke {
+        public int color;
+        public float width;
+        public boolean highlighter, eraser;
+        public final java.util.ArrayList<float[]> pts = new java.util.ArrayList<>();   // {x, y, pressure}
+    }
+    public final java.util.ArrayList<Stroke> strokes = new java.util.ArrayList<>();
+    public boolean drawing, fingerDraws = true;
+    public int penColor = 0xFFE5484D;
+    public float penWidth = 0.008f;
+    public int penMode;                 // 0 pen, 1 highlighter, 2 eraser
+    private Stroke live;
+    private final RectF picture = new RectF();      // where the cropped picture is on screen
+    public Runnable onStroke;
+
+    /** Draws the strokes onto c, with the picture occupying dst (used on screen and when saving). */
+    public static void drawStrokes(Canvas c, RectF dst, java.util.List<Stroke> strokes) {
+        if (strokes.isEmpty()) return;
+        int layer = c.saveLayer(dst, null);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        for (Stroke s : strokes) {
+            p.setXfermode(s.eraser ? new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR) : null);
+            p.setColor(s.highlighter ? (s.color & 0x00FFFFFF) | 0x66000000 : s.color);
+            float base = s.width * dst.width();
+            if (s.highlighter || s.eraser || s.pts.size() < 2) {      // even width: one path
+                android.graphics.Path path = new android.graphics.Path();
+                for (int i = 0; i < s.pts.size(); i++) {
+                    float[] q = s.pts.get(i);
+                    float x = dst.left + q[0] * dst.width(), y = dst.top + q[1] * dst.height();
+                    if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                }
+                if (s.pts.size() == 1) path.lineTo(dst.left + s.pts.get(0)[0] * dst.width() + 0.1f, dst.top + s.pts.get(0)[1] * dst.height());
+                p.setStrokeWidth(s.highlighter ? base * 3 : s.eraser ? base * 2.5f : base);
+                c.drawPath(path, p);
+            } else {                                                   // pen: thicker where pressed harder
+                for (int i = 1; i < s.pts.size(); i++) {
+                    float[] a = s.pts.get(i - 1), b = s.pts.get(i);
+                    p.setStrokeWidth(base * (0.35f + 0.9f * (a[2] + b[2]) / 2));
+                    c.drawLine(dst.left + a[0] * dst.width(), dst.top + a[1] * dst.height(),
+                            dst.left + b[0] * dst.width(), dst.top + b[1] * dst.height(), p);
+                }
+            }
+        }
+        c.restoreToCount(layer);
+    }
+
+    private void addPoint(MotionEvent e, int h) {
+        float x = h < 0 ? e.getX() : e.getHistoricalX(h), y = h < 0 ? e.getY() : e.getHistoricalY(h);
+        float pr = e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS ? (h < 0 ? e.getPressure() : e.getHistoricalPressure(h)) : 0.7f;
+        if (picture.width() <= 0) return;
+        live.pts.add(new float[]{(x - picture.left) / picture.width(), (y - picture.top) / picture.height(), Math.min(1f, pr)});
+    }
+
+    private boolean drawTouch(MotionEvent e) {
+        int tool = e.getToolType(0);
+        if (!fingerDraws && tool == MotionEvent.TOOL_TYPE_FINGER) return true;    // S Pen only: resting hand ignored
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                live = new Stroke();
+                live.color = penColor; live.width = penWidth;
+                live.highlighter = penMode == 1; live.eraser = penMode == 2;
+                addPoint(e, -1);
+                strokes.add(live);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (live == null) break;
+                for (int h = 0; h < e.getHistorySize(); h++) addPoint(e, h);
+                addPoint(e, -1);
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:                 // a second finger: not a drawing
+                if (live != null && tool == MotionEvent.TOOL_TYPE_FINGER) { strokes.remove(live); live = null; }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (live != null && onStroke != null) onStroke.run();
+                live = null;
+                break;
+        }
+        invalidate();
+        return true;
+    }
     public float aspect;            // width/height of the frame, 0 = free
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), dim = new Paint();
@@ -55,7 +142,9 @@ public class CropView extends View {
             float w = getWidth() - 2 * pad, h = getHeight() - 2 * pad;
             float s = Math.min(w / Math.max(1, src.width()), h / Math.max(1, src.height()));
             float dw = src.width() * s, dh = src.height() * s;
-            c.drawBitmap(bitmap, src, new RectF((getWidth() - dw) / 2, (getHeight() - dh) / 2, (getWidth() + dw) / 2, (getHeight() + dh) / 2), paint);
+            picture.set((getWidth() - dw) / 2, (getHeight() - dh) / 2, (getWidth() + dw) / 2, (getHeight() + dh) / 2);
+            c.drawBitmap(bitmap, src, picture, paint);
+            drawStrokes(c, picture, strokes);
             return;
         }
         c.drawBitmap(bitmap, null, f, paint);
@@ -102,6 +191,7 @@ public class CropView extends View {
 
     @SuppressLint("ClickableViewAccessibility")
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (drawing && bitmap != null) return drawTouch(e);
         if (!cropping || bitmap == null) return false;
         RectF f = shown, r = cropOnScreen(f);
         float x = e.getX(), y = e.getY(), t = Ui.dp(getContext(), 28);

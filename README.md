@@ -216,6 +216,10 @@ Sync and settings → **On this device** → *Keep*: Everything (default), only 
 
 The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
 
+### Drawing (S Pen or finger)
+
+In the viewer tap **Draw** (or Edit → *Draw*). Pick a colour, then Pen, Highlighter or Eraser, and the size. With the S Pen, pressing harder makes the pen line thicker. *Finger: off* makes only the S Pen draw, so a resting hand leaves no marks. ↶ Undo and Clear only touch your drawing, never the photo. Save keeps a copy (or replaces the original, which goes to the Recycle bin).
+
 ### Album colour and icon
 
 Hold an album → **Colour and icon…** (or ⋮ inside the album): pick a colour, an emoji, or one of its pictures as the icon. The album tile gets the coloured frame and emoji, and every picture in that album shows the icon in its top-right badge, so you can tell in Pictures where each photo lives. In the viewer, ⋮ → *Use as album icon* does it in one tap. Kept on this device.

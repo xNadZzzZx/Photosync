@@ -65,7 +65,7 @@ public class EditorActivity extends Activity {
         tools.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6));
         root.addView(tools, new LinearLayout.LayoutParams(-1, Ui.dp(this, 150)));
         LinearLayout tabs = new LinearLayout(this);
-        for (String t : new String[]{"Crop", "Adjust", "Filters"}) {
+        for (String t : new String[]{"Crop", "Adjust", "Filters", "Draw"}) {
             TextView tv = white(Ui.action(this, t, v -> tab(t)));
             tabs.addView(tv, new LinearLayout.LayoutParams(0, -2, 1));
         }
@@ -75,7 +75,8 @@ public class EditorActivity extends Activity {
         new Thread(() -> {
             try {
                 original = load(2048);
-                main.post(() -> { rebuild(); tab("Crop"); });
+                String first = getIntent().getStringExtra("tab");
+                main.post(() -> { rebuild(); tab(first != null ? first : "Crop"); });
             } catch (Exception e) {
                 main.post(() -> { Toast.makeText(this, "Can't open this picture", Toast.LENGTH_SHORT).show(); finish(); });
             }
@@ -97,7 +98,10 @@ public class EditorActivity extends Activity {
     private void tab(String t) {
         tools.removeAllViews();
         view.cropping = t.equals("Crop");
-        if (t.equals("Crop")) {
+        view.drawing = t.equals("Draw");
+        if (t.equals("Draw")) {
+            drawTools();
+        } else if (t.equals("Crop")) {
             LinearLayout shapes = new LinearLayout(this);
             String[] names = {"Free", "1:1", "4:3", "3:4", "16:9", "9:16"};
             float[] as = {0, 1, 4 / 3f, 3 / 4f, 16 / 9f, 9 / 16f};
@@ -136,6 +140,50 @@ public class EditorActivity extends Activity {
         view.invalidate();
     }
 
+    private static final int[] PENS = {0xFFE5484D, 0xFFF76B15, 0xFFFFC53D, 0xFF30A46C, 0xFF0090FF, 0xFF8E4EC6,
+            0xFFFFFFFF, 0xFF111111};
+
+    /** Pen colours, pen / highlighter / eraser, size, undo. Works with the S Pen (pressure) or a finger. */
+    private void drawTools() {
+        LinearLayout colorsRow = new LinearLayout(this);
+        colorsRow.setGravity(Gravity.CENTER_VERTICAL);
+        int ds = Ui.dp(this, 30);
+        for (int col : PENS) {
+            TextView d = Ui.label(this, view.penColor == col && view.penMode != 2 ? "✓" : "", 14,
+                    col == 0xFFFFFFFF ? 0xFF111111 : Color.WHITE, true);
+            d.setGravity(Gravity.CENTER);
+            d.setBackground(Ui.pill(col, 999));
+            d.setOnClickListener(v -> { view.penColor = col; if (view.penMode == 2) view.penMode = 0; tab("Draw"); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ds, ds);
+            lp.setMargins(0, 0, Ui.dp(this, 8), 0);
+            colorsRow.addView(d, lp);
+        }
+        HorizontalScrollView hc = new HorizontalScrollView(this);
+        hc.addView(colorsRow);
+        tools.addView(hc);
+
+        LinearLayout modes = new LinearLayout(this);
+        modes.setGravity(Gravity.CENTER_VERTICAL);
+        String[] names = {"✏️ Pen", "🖍 Highlighter", "🧽 Eraser"};
+        for (int i = 0; i < names.length; i++) {
+            int k = i;
+            TextView m = white(Ui.action(this, names[i], v -> { view.penMode = k; tab("Draw"); }));
+            if (view.penMode == i) m.setTextColor(Ui.ACCENT);
+            modes.addView(m);
+        }
+        modes.addView(white(Ui.action(this, "↶ Undo", v -> {
+            if (!view.strokes.isEmpty()) { view.strokes.remove(view.strokes.size() - 1); view.invalidate(); }
+        })));
+        modes.addView(white(Ui.action(this, "Clear", v -> { view.strokes.clear(); view.invalidate(); })));
+        TextView finger = white(Ui.action(this, view.fingerDraws ? "☝ Finger: on" : "☝ Finger: off (S Pen only)", null));
+        finger.setOnClickListener(v -> { view.fingerDraws = !view.fingerDraws; tab("Draw"); });
+        modes.addView(finger);
+        HorizontalScrollView hm = new HorizontalScrollView(this);
+        hm.addView(modes);
+        tools.addView(hm);
+        tools.addView(slider("Size", Math.round(view.penWidth * 1000) - 17, 15, v -> view.penWidth = (v + 17) / 1000f));
+    }
+
     interface OnValue { void set(int v); }
 
     private View slider(String name, int value, int range, OnValue on) {
@@ -165,6 +213,7 @@ public class EditorActivity extends Activity {
         Arrays.fill(adjust, 0);
         view.crop.set(0, 0, 1, 1);
         view.aspect = 0;
+        view.strokes.clear();
         rebuild();
         tab("Crop");
     }
@@ -259,7 +308,9 @@ public class EditorActivity extends Activity {
                 Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                 Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
                 p.setColorFilter(new ColorMatrixColorFilter(matrix()));
-                new Canvas(out).drawBitmap(g, new Rect(x, y, x + w, y + h), new Rect(0, 0, w, h), p);
+                Canvas oc = new Canvas(out);
+                oc.drawBitmap(g, new Rect(x, y, x + w, y + h), new Rect(0, 0, w, h), p);
+                CropView.drawStrokes(oc, new RectF(0, 0, w, h), view.strokes);   // your drawing, at full size
                 g.recycle();
 
                 String base = file.getName().replaceAll("\\.[^.]+$", "");

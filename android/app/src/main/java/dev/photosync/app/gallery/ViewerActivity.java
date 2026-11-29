@@ -89,6 +89,13 @@ public class ViewerActivity extends Activity {
             startActivityForResult(new android.content.Intent(this, m.video ? TrimActivity.class : EditorActivity.class)
                     .putExtra("path", m.file.getPath()), 77);
         });
+        addBottom("Draw", v -> {                             // S Pen or finger, straight into the drawing tools
+            MediaRepo.Media m = current();
+            if (needsFile(m)) return;
+            if (m.video) { Toast.makeText(this, "Drawing works on photos", Toast.LENGTH_SHORT).show(); return; }
+            startActivityForResult(new android.content.Intent(this, EditorActivity.class)
+                    .putExtra("path", m.file.getPath()).putExtra("tab", "Draw"), 77);
+        });
         addBottom("Share", v -> Actions.share(this, Collections.singletonList(current())));
         addBottom("Delete", v -> Actions.confirmDelete(this, Collections.singletonList(current()), this::removeCurrent));
         TextView more = addBottom("⋮", null);
