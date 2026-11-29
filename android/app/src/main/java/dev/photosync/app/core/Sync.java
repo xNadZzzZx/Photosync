@@ -53,6 +53,26 @@ public final class Sync {
         }
     }
 
+    /**
+     * A photo found only on this device (never synced here) that another device deleted (its MD5 is in
+     * gone, the list of recently deleted files) goes to this device's Recycle bin instead of being
+     * uploaded again - unless that same photo still exists elsewhere on the remote.
+     */
+    public static List<Action> skipDeleted(List<Action> actions, Map<String, Entry> L, Map<String, Entry> R,
+                                           Map<String, String> S, Set<String> gone) {
+        Set<String> there = new HashSet<>();
+        for (Entry e : R.values()) if (e.md5 != null) there.add(e.md5);
+        List<Action> out = new ArrayList<>();
+        for (Action a : actions) {
+            Entry e = L.get(a.path);
+            if (a.kind.equals("upload") && !S.containsKey(a.path) && e != null && e.md5 != null
+                    && gone.contains(e.md5) && !there.contains(e.md5))
+                out.add(new Action("delete_local", a.path, null, "deleted on another device (it's in their Recycle Bin)"));
+            else out.add(a);
+        }
+        return out;
+    }
+
     /** Last-synced SHA-256 per path + hash cache. */
     public interface StateStore {
         Map<String, String> all();

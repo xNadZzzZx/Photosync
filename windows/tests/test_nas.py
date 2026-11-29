@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 import fake_synology as F  # noqa: E402
 from photosync import nas as N  # noqa: E402
-from photosync.engine import plan, execute  # noqa: E402
+from photosync.engine import plan, execute, skip_deleted  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.state import State  # noqa: E402
 from test_sync import FakeDrive  # noqa: E402
@@ -57,7 +57,11 @@ class NasTests(unittest.TestCase):
         L, S = lf.scan(), ts.all()
         if hasattr(r, "known"):
             r.known = set(L) | set(S)          # as the app does: only files we have or had need a fingerprint
-        counts = execute(plan(L, r.list_all(), S, ts.md5s()), lf, r, ts, name, "x", lambda m: None)
+        R = r.list_all()
+        actions = plan(L, R, S, ts.md5s())
+        if hasattr(r, "deleted_md5s"):
+            actions = skip_deleted(actions, L, R, S, r.deleted_md5s())
+        counts = execute(actions, lf, r, ts, name, "x", lambda m: None)
         if hasattr(r, "logout"):
             r.logout()
         counts.pop("record", None)
@@ -176,6 +180,21 @@ class NasTests(unittest.TestCase):
         self.assertEqual(F.CFG["md5_tasks"], 0)
         self.write("phone", "DCIM/0.jpg", b"changed" * 50)  # an edit still goes up
         self.assertEqual(self.sync("phone"), {"upload": 1})
+
+    def test_new_device_skips_deleted_photos(self):
+        """A new device holding photos that were deleted elsewhere puts them in its Recycle bin, uploads the rest."""
+        self.write("tab", "DCIM/keep.jpg", b"K" * 300)
+        self.write("tab", "DCIM/gone.jpg", b"G" * 300)
+        self.sync("tab")
+        os.remove(os.path.join(self.dev("tab")[0], "DCIM", "gone.jpg"))
+        self.assertEqual(self.sync("tab"), {"delete_remote": 1})          # deleted on the tablet -> NAS Recycle Bin
+        # a new phone that still has both photos (e.g. restored from a backup), under another name too
+        self.write("phone", "DCIM/keep.jpg", b"K" * 300)
+        self.write("phone", "Old/gone-copy.jpg", b"G" * 300)
+        self.write("phone", "DCIM/new.jpg", b"N" * 300)
+        self.assertEqual(self.sync("phone"), {"delete_local": 1, "upload": 1})
+        self.assertEqual(self.files("phone"), {"DCIM/keep.jpg", "DCIM/new.jpg"})
+        self.assertEqual(self.sync("phone"), {})
 
     def test_new_device_uses_shared_list(self):
         """A new device takes the MD5s from the list the others wrote: no NAS MD5 tasks at all."""

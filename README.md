@@ -49,6 +49,10 @@ recognised by size and date from a cache.
 
 After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. And a device with nothing on it doesn't need fingerprints at all: files new to it are downloaded straight away and their fingerprint is worked out while downloading. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
 
+## Adding a new device
+
+When a phone or PC syncs for the first time and still has photos you already deleted on your other devices (they're in the NAS Recycle Bin), those go to the new device's Recycle bin instead of being uploaded again. Every device notes what it deletes in the shared list on the NAS (kept 180 days); only photos that match a deleted one exactly (same MD5) and don't exist anywhere else on the NAS are affected. Everything else on the new device is uploaded as usual. If there are very many, the mass-delete safety check pauses first and asks you to confirm.
+
 ## Safety nets
 
 - Nothing is erased outright. On the NAS, deleted files go to the shared folder's **Recycle Bin**

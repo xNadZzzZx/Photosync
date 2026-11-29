@@ -58,6 +58,22 @@ class Action:
     reason: str = ""
 
 
+def skip_deleted(actions, L, R, S, gone):
+    """A photo found only on this device (never synced here) that another device deleted (its fingerprint
+    is in `gone`, the list of recently deleted files) goes to this device's Recycle bin instead of being
+    uploaded again - unless that same photo still exists elsewhere on the remote."""
+    there = {e.md5 for e in R.values() if e.md5}
+    out = []
+    for a in actions:
+        e = L.get(a.path)
+        if (a.kind == "upload" and a.path not in S and e is not None and e.md5
+                and e.md5 in gone and e.md5 not in there):
+            out.append(Action("delete_local", a.path, reason="deleted on another device (it's in their Recycle Bin)"))
+        else:
+            out.append(a)
+    return out
+
+
 KINDS = (
     "record",         # identical on both sides, just remember it
     "upload",         # new or changed locally -> Drive

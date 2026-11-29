@@ -442,28 +442,47 @@ class Nas:
     _index_changed = False
     _wrote_index = False
 
-    def _load_index(self):
-        """Size, time and MD5 of every file, written by the devices after each sync (empty if missing)."""
+    _tomb = None        # rel -> [size, md5, unix time] of files deleted (into the NAS Recycle Bin)
+
+    def _read_index(self):
         try:
             r = self._raw("SYNO.FileStation.Download", "download",
                           {"path": json.dumps([self._abs(self.INDEX)]), "mode": "download"}, raw=True, timeout=120)
             with r:
                 if "json" in (r.headers.get("Content-Type") or ""):
                     return {}
-                return json.load(r).get("files", {}) or {}
+                return json.load(r) or {}
         except Exception:
             return {}
+
+    def _load_index(self):
+        """Size, time and MD5 of every file, written by the devices after each sync (empty if missing)."""
+        idx = self._read_index()
+        if self._tomb is None:
+            self._tomb = dict(idx.get("deleted", {}) or {})
+        return idx.get("files", {}) or {}
+
+    def deleted_md5s(self):
+        """Fingerprints of files deleted recently by any device (still in the NAS Recycle Bin)."""
+        if self._tomb is None:
+            self._load_index()
+        return {v[1] for v in self._tomb.values() if len(v) >= 2 and v[1]}
 
     def save_index(self):
         """Writes the fingerprint list so a new device needn't ask the NAS for every MD5."""
         if not self._index_changed or not self.entries:
             return
         files = {rel: [str(e.size), str(int(e.mtime)), e.md5] for rel, e in self.entries.items() if e.md5}
+        deleted = dict(self._read_index().get("deleted", {}) or {})     # keep other devices' notes
+        deleted.update(self._tomb or {})
+        old = time.time() - 180 * 86400
+        deleted = {k: v for k, v in deleted.items()
+                   if k not in self.entries and len(v) >= 3 and float(v[2]) > old}
         import tempfile
         fd, tmp = tempfile.mkstemp(suffix=".json")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "by": socket.gethostname(), "files": files}, f)
+                json.dump({"v": 1, "by": socket.gethostname(), "files": files, "deleted": deleted}, f)
             self._raw_upload(tmp, self.folder, self.INDEX, 0)
             self._index_changed = False
             Nas._wrote_index = True
@@ -499,6 +518,10 @@ class Nas:
     def trash(self, rel):
         e = self.entries.pop(rel)
         self._index_changed = True
+        if self._tomb is None:
+            self._load_index()
+        if e.md5:                       # remember it, so a newly added device doesn't upload it again
+            self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
         self._task("SYNO.FileStation.Delete", {"path": json.dumps([e.id]), "recursive": "false"})
         if self.state:
             self.state.forget_remote(rel)

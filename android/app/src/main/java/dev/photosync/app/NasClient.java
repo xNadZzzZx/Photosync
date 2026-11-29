@@ -560,23 +560,43 @@ public class NasClient implements Sync.Remote {
     public Set<String> known;
     private static boolean wroteIndex;      // written at least once since the app started
 
-    private Map<String, String[]> loadIndex() {
-        Map<String, String[]> m = new HashMap<>();
+    /** rel -> {size, md5, unix time} of files deleted (into the NAS Recycle Bin), from all devices. */
+    private Map<String, String[]> tomb;
+
+    private JSONObject readIndex() {
         try {
             HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(abs(INDEX)), "mode", "download"), 120000);
             try {
                 String ct = h.getContentType();
-                if (ct != null && ct.contains("json")) return m;          // not there yet
-                JSONObject files = new JSONObject(readAll(h.getInputStream())).optJSONObject("files");
-                if (files == null) return m;
-                for (Iterator<String> it = files.keys(); it.hasNext(); ) {
-                    String rel = it.next();
-                    JSONArray a = files.optJSONArray(rel);
-                    if (a != null && a.length() >= 3) m.put(rel, new String[]{a.optString(0), a.optString(1), a.optString(2)});
-                }
+                if (ct != null && ct.contains("json")) return new JSONObject();          // not there yet
+                return new JSONObject(readAll(h.getInputStream()));
             } finally { h.disconnect(); }
-        } catch (Exception ignored) { /* no list: work it out the slow way */ }
+        } catch (Exception e) { return new JSONObject(); }
+    }
+
+    private static Map<String, String[]> rows(JSONObject o) {
+        Map<String, String[]> m = new HashMap<>();
+        if (o == null) return m;
+        for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+            String rel = it.next();
+            JSONArray a = o.optJSONArray(rel);
+            if (a != null && a.length() >= 3) m.put(rel, new String[]{a.optString(0), a.optString(1), a.optString(2)});
+        }
         return m;
+    }
+
+    private Map<String, String[]> loadIndex() {
+        JSONObject idx = readIndex();
+        if (tomb == null) tomb = rows(idx.optJSONObject("deleted"));
+        return rows(idx.optJSONObject("files"));
+    }
+
+    /** MD5s of files deleted recently by any device (still in the NAS Recycle Bin). */
+    public Set<String> deletedMd5s() {
+        if (tomb == null) loadIndex();
+        Set<String> out = new HashSet<>();
+        for (String[] v : tomb.values()) if (!v[1].isEmpty()) out.add(v[1]);
+        return out;
     }
 
     /** Writes the fingerprint list (call after a sync). */
@@ -589,7 +609,17 @@ public class NasClient implements Sync.Remote {
                 if (x.md5 == null) continue;
                 files.put(e.getKey(), new JSONArray().put(String.valueOf(x.size)).put(String.valueOf(x.mtimeMs / 1000)).put(x.md5));
             }
-            JSONObject root = new JSONObject().put("v", 1).put("by", DEVICE_NAME).put("files", files);
+            Map<String, String[]> del = rows(readIndex().optJSONObject("deleted"));   // keep other devices' notes
+            if (tomb != null) del.putAll(tomb);
+            long old = System.currentTimeMillis() / 1000 - 180L * 86400;
+            JSONObject deleted = new JSONObject();
+            for (Map.Entry<String, String[]> e : del.entrySet()) {
+                long t;
+                try { t = Long.parseLong(e.getValue()[2]); } catch (Exception x) { t = 0; }
+                if (t > old && !entries.containsKey(e.getKey()))
+                    deleted.put(e.getKey(), new JSONArray().put(e.getValue()[0]).put(e.getValue()[1]).put(e.getValue()[2]));
+            }
+            JSONObject root = new JSONObject().put("v", 1).put("by", DEVICE_NAME).put("files", files).put("deleted", deleted);
             File tmp = File.createTempFile("photosync-index", ".json");
             try {
                 try (OutputStream o = new FileOutputStream(tmp)) { o.write(root.toString().getBytes(StandardCharsets.UTF_8)); }
@@ -627,6 +657,9 @@ public class NasClient implements Sync.Remote {
     @Override public void trash(String path) throws IOException {
         Sync.Entry e = entries.remove(path);
         indexChanged = true;
+        if (tomb == null) loadIndex();
+        if (e.md5 != null)                       // remember it, so a newly added device doesn't upload it again
+            tomb.put(path, new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)});
         task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
         if (cache != null) cache.forgetRemote(path);
     }

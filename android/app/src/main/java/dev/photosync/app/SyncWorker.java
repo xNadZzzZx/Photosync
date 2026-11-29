@@ -209,6 +209,11 @@ public class SyncWorker extends Worker {
                 for (Sync.Action a : work) log(c, "  " + label + " would " + a);
                 return label + ": " + work.size() + " changes (see log)";
             }
+            if (nas != null) {                          // photos deleted elsewhere: to this device's Recycle bin, not up again
+                boolean fresh = false;
+                for (Sync.Action a : actions) if (a.kind.equals("upload") && !S.containsKey(a.path)) { fresh = true; break; }
+                if (fresh) actions = Sync.skipDeleted(actions, L, R, S, nas.deletedMd5s());
+            }
             int online = straightToCloud(c, label, actions, local, remote, nas, R, state, name);
             work.clear();
             for (Sync.Action x : actions) if (!x.kind.equals("record") && !x.kind.equals("forget")) work.add(x);
