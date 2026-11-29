@@ -219,7 +219,7 @@ public class SyncWorker extends Worker {
                     });
             counts.remove("record"); counts.remove("forget");
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
-                    + ": " + (counts.isEmpty() ? "up to date" : counts.toString());
+                    + ": " + describe(counts, name.equals("nas") ? "NAS" : "Drive");
         } catch (Sync.MassDeleteException e) {
             log(c, label + ": " + e.getMessage());
             notifyUser(c, "PhotoSync paused (" + label + ")", e.getMessage());
@@ -245,6 +245,27 @@ public class SyncWorker extends Worker {
     public static void ensureChannel(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Photo sync", NotificationManager.IMPORTANCE_LOW));
+    }
+
+    /** {upload=3, delete_remote=9} -> "3 uploaded, 9 deleted on the NAS (in its Recycle Bin)" */
+    static String describe(Map<String, Integer> counts, String where) {
+        if (counts.isEmpty()) return "✓ up to date";
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            int n = e.getValue();
+            switch (e.getKey()) {
+                case "upload": out.add(n + " uploaded"); break;
+                case "download": out.add(n + " downloaded"); break;
+                case "delete_remote": out.add(n + " deleted on " + (where.equals("NAS") ? "the NAS" : "Drive")
+                        + " (in its Recycle Bin)"); break;
+                case "delete_local": out.add(n + " deleted here (in Recycle bin)"); break;
+                case "move_local": case "move_remote": out.add(n + " moved"); break;
+                case "conflict": out.add(n + " changed in two places (both kept)"); break;
+                case "errors": out.add(n + (n == 1 ? " problem" : " problems") + " (see log)"); break;
+                default: out.add(n + " " + e.getKey());
+            }
+        }
+        return String.join(", ", out);
     }
 
     private static String size(Context c, long b) { return android.text.format.Formatter.formatShortFileSize(c, b); }
