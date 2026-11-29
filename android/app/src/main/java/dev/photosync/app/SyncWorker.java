@@ -161,7 +161,9 @@ public class SyncWorker extends Worker {
                 String sp = space(c, roots);              // online-only photos: free up space / bring back
                 if (!sp.isEmpty()) results.add(sp);
             }
-            if (Prefs.filesOn(c) && !Prefs.nasUser(c).isEmpty()) {     // FoneSync: documents etc. with the NAS
+            boolean viaNas = !Prefs.nasUser(c).isEmpty() && prefs(c).getBoolean("files_nas", true);
+            boolean viaDrive = Prefs.filesDriveOn(c) && prefs(c).getBoolean("signed_in", false);
+            if (Prefs.filesOn(c) && (viaNas || viaDrive)) {             // FoneSync: documents etc.
                 LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
                 for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, File> r = it.next();
@@ -169,7 +171,8 @@ public class SyncWorker extends Worker {
                 }
                 if (!fr.isEmpty()) {
                     anyTarget = true;
-                    results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
+                    if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
+                    if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
                     purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
                 }
             }
@@ -185,7 +188,7 @@ public class SyncWorker extends Worker {
 
     /** Syncs every folder with one target; returns a one-line result. Errors never stop the other target. */
     private String syncTarget(Context c, String name, String label, Map<String, File> roots, boolean dry) {
-        boolean files = name.equals("nasfiles");                 // FoneSync: any folders, any files
+        boolean files = name.endsWith("files");                  // FoneSync: any folders, any files (nasfiles, drivefiles)
         SqliteState state = files ? new SqliteState(c, name, "fonesync.db") : new SqliteState(c, name);
         NasClient nas = null;
         try {
@@ -199,7 +202,7 @@ public class SyncWorker extends Worker {
                 String did = nas.deviceId();
                 if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
             } else {
-                remote = new DriveClient(Auth.background(c), Prefs.driveFolder(c));
+                remote = new DriveClient(Auth.background(c), files ? Prefs.filesDriveFolder(c) : Prefs.driveFolder(c));
             }
             Map<String, Sync.Entry> L = local.scan();
             if (nas != null) {                          // only files we have or had need a fingerprint first
@@ -300,7 +303,7 @@ public class SyncWorker extends Worker {
     private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local, Sync.Remote remote,
                                 NasClient nas, Map<String, Sync.Entry> R, SqliteState state, String name) {
         int days = Offload.keepDays(c);
-        if (days == -1 || name.equals("nasfiles")) return 0;
+        if (days == -1 || name.endsWith("files")) return 0;
         long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
         List<Sync.Action> pick = new ArrayList<>();
         for (Sync.Action a : actions) {

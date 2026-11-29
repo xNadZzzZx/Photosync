@@ -35,12 +35,16 @@ INDEX_URL = "https://proton.me/download/drive/cli/index.html"
 
 
 class Run:
-    def __init__(self, folder, proton_folder):
+    def __init__(self, folder, proton_folder, data=None):
         self.folder = os.path.abspath(folder).rstrip("/")
-        self.share = os.path.dirname(self.folder)                     # e.g. /volume1/photo
-        self.data = os.path.join(self.share, ".photosync-nas")         # hidden, outside the synced folder
-        self.status_file = os.path.join(self.share, "PhotoSync NAS - status.txt")
-        self.allow_file = os.path.join(self.share, "PhotoSync NAS - allow deletes.txt")
+        share_root = self.folder.count("/") <= 2                       # e.g. /volume1/FoneSync (a whole shared folder)
+        # the status file goes next to the synced folder; for a whole shared folder, inside it as a hidden file
+        self.share = self.folder if share_root else os.path.dirname(self.folder)
+        prefix = "." if share_root else ""
+        self.data = data or os.path.join(self.share, ".photosync-nas")  # hidden, never synced
+        self.status_file = os.path.join(self.share, prefix + "PhotoSync NAS - status.txt")
+        self.allow_file = os.path.join(self.share, prefix + "PhotoSync NAS - allow deletes.txt")
+        self.key = hashlib.sha1(self.folder.encode()).hexdigest()[:10]  # one history per synced folder
         self.proton_folder = proton_folder
         os.makedirs(self.data, exist_ok=True)
         os.chmod(self.data, 0o700)
@@ -51,7 +55,7 @@ class Run:
 
     # ------------------------------------------------------------------ status file and log
     def log(self, msg):
-        line = time.strftime("%Y-%m-%d %H:%M ") + msg
+        line = time.strftime("%Y-%m-%d %H:%M ") + f"[{os.path.basename(self.folder)}] " + msg
         print(line, flush=True)
         self.log_lines.append(line)
         with open(os.path.join(self.data, "log.txt"), "a", encoding="utf-8") as f:
@@ -145,10 +149,15 @@ class Run:
 
     # ------------------------------------------------------------------ one sync pass
     def sync(self):
-        db = State(os.path.join(self.data, "state.db"))
+        old = os.path.join(self.data, "state.db")                      # (1.4.45 kept one file for the photo folder)
+        db_path = os.path.join(self.data, f"state-{self.key}.db")
+        if os.path.exists(old) and not os.path.exists(db_path) and not self.folder.count("/") <= 2:
+            os.replace(old, db_path)
+        db = State(db_path)
         try:
             ts = db.target("proton")
-            trash = os.path.join(self.share, "#recycle", os.path.basename(self.folder))   # = NAS Recycle Bin
+            trash = (os.path.join(self.folder, "#recycle") if self.share == self.folder        # = NAS Recycle Bin
+                     else os.path.join(self.share, "#recycle", os.path.basename(self.folder)))
             local = LocalFS(self.folder, db, trash)
             remote = Proton(self.cli, self.proton_folder, ts, local_root=self.folder)
             try:
@@ -192,12 +201,16 @@ def main():
     ap = argparse.ArgumentParser(description="PhotoSync NAS: two-way sync of a NAS folder with Proton Drive")
     ap.add_argument("folder", nargs="?", default=os.path.join(here, "PhotoSync"),
                     help="the folder on the NAS to sync (default: PhotoSync next to this file)")
-    ap.add_argument("--proton-folder", default="/my-files/PhotoSync", help="folder in Proton Drive")
+    ap.add_argument("--proton-folder", default=None,
+                    help="folder in Proton Drive (default: /my-files/<name of the NAS folder>)")
+    ap.add_argument("--data", default=None,
+                    help="where the Proton tool and sign-in are kept; point a second task at the first one's "
+                         ".photosync-nas folder to reuse its sign-in")
     a = ap.parse_args()
     if not os.path.isdir(a.folder):
         raise SystemExit(f"Folder not found: {a.folder}")
-    r = Run(a.folder, a.proton_folder)
-    lock = os.path.join(r.data, "running.lock")
+    r = Run(a.folder, a.proton_folder or "/my-files/" + os.path.basename(os.path.abspath(a.folder).rstrip("/")), a.data)
+    lock = os.path.join(r.data, f"running-{r.key}.lock")
     if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 6 * 3600:
         print("Another run is still going; skipping.")
         return

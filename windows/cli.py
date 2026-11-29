@@ -74,6 +74,11 @@ DEFAULTS = {
     "files_enabled": False,
     "files_local_folder": os.path.join(os.path.expanduser("~"), "FoneSync"),
     "files_nas_folder": "/FoneSync",
+    "files_nas": True,
+    "files_google": False,
+    "files_drive_folder": "FoneSync",
+    "files_proton": False,
+    "files_proton_folder": "/my-files/FoneSync",
     "proton_enabled": False,
     "proton_cli": "",
     "proton_folder": "/my-files/PhotoSync",
@@ -217,14 +222,27 @@ def cmd_setup(args):
     cfg["files_enabled"] = yes("\nFoneSync: keep a folder of any files (documents, downloads...) in sync with the NAS too?",
                                cfg.get("files_enabled", False))
     if cfg["files_enabled"]:
-        if not cfg["nas_enabled"] and not cfg["nas_quickconnect_id"] and not cfg["nas_lan_url"]:
-            print("FoneSync uses the NAS settings - set up the NAS above first.")
+        cfg["files_local_folder"] = ask("Folder on this PC for FoneSync", cfg["files_local_folder"])
+        os.makedirs(cfg["files_local_folder"], exist_ok=True)
+        print("Each phone folder appears inside it (e.g. Download, Documents).")
+        has_nas = bool(cfg["nas_quickconnect_id"] or cfg["nas_lan_url"])
+        cfg["files_nas"] = has_nas and yes("  FoneSync with the NAS?", cfg.get("files_nas", True))
+        if cfg["files_nas"]:
+            cfg["files_nas_folder"] = "/" + ask("  NAS shared folder for FoneSync", cfg["files_nas_folder"]).strip("/")
+        cfg["files_google"] = yes("  FoneSync with Google Drive too?", cfg.get("files_google", False))
+        if cfg["files_google"]:
+            cfg["files_drive_folder"] = ask("  Google Drive folder for FoneSync", cfg["files_drive_folder"]).strip("/")
+        cfg["files_proton"] = yes("  FoneSync with Proton Drive too?", cfg.get("files_proton", False))
+        if cfg["files_proton"]:
+            if not find_cli(cfg.get("proton_cli", "")) and not setup_proton(cfg):
+                cfg["files_proton"] = False
+            else:
+                f = ask("  Proton Drive folder for FoneSync (inside My files)",
+                        cfg["files_proton_folder"][len("/my-files"):].strip("/") or "FoneSync")
+                cfg["files_proton_folder"] = "/my-files/" + f.strip("/")
+        if not (cfg["files_nas"] or cfg["files_google"] or cfg["files_proton"]):
+            print("  FoneSync has nowhere to sync to, so it stays off.")
             cfg["files_enabled"] = False
-        else:
-            cfg["files_local_folder"] = ask("Folder on this PC for FoneSync", cfg["files_local_folder"])
-            cfg["files_nas_folder"] = "/" + ask("NAS shared folder for FoneSync", cfg["files_nas_folder"]).strip("/")
-            os.makedirs(cfg["files_local_folder"], exist_ok=True)
-            print("Each phone folder appears inside it (e.g. Download, Documents).")
 
     cfg["proton_enabled"] = yes("\nSync with Proton Drive too?", cfg.get("proton_enabled", False))
     if cfg["proton_enabled"] and not setup_proton(cfg):
@@ -308,12 +326,19 @@ def targets(cfg, db):
         out.append(("Google Drive", "google", lambda ts: Drive(auth(), cfg["drive_folder"])))
     if cfg["nas_enabled"]:
         out.append(("NAS", "nas", lambda ts: make_nas(cfg, ts)))
-    if cfg.get("files_enabled") and cfg["nas_quickconnect_id"] + cfg["nas_lan_url"]:
-        def make_files(ts):
-            n = make_nas(cfg, ts)
-            n.folder = "/" + cfg["files_nas_folder"].strip("/")
-            return n
-        out.append(("FoneSync (NAS)", "nasfiles", make_files))
+    if cfg.get("files_enabled"):              # FoneSync: the same folder of any files with each place turned on
+        if cfg.get("files_nas", True) and cfg["nas_quickconnect_id"] + cfg["nas_lan_url"]:
+            def make_files(ts):
+                n = make_nas(cfg, ts)
+                n.folder = "/" + cfg["files_nas_folder"].strip("/")
+                return n
+            out.append(("FoneSync (NAS)", "nasfiles", make_files))
+        if cfg.get("files_google"):
+            out.append(("FoneSync (Google Drive)", "drivefiles", lambda ts: Drive(auth(), cfg["files_drive_folder"])))
+        if cfg.get("files_proton"):
+            out.append(("FoneSync (Proton Drive)", "protonfiles",
+                        lambda ts: Proton(find_cli(cfg.get("proton_cli", "")) or "proton-drive",
+                                          cfg["files_proton_folder"], ts, cfg["files_local_folder"])))
     if cfg.get("proton_enabled"):
         out.append(("Proton Drive", "proton", lambda ts: Proton(find_cli(cfg.get("proton_cli", "")) or "proton-drive",
                                                                 cfg["proton_folder"], ts, cfg["local_folder"])))
@@ -330,7 +355,7 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False):
         blocked = []
         try:
             for label, name, make in targets(cfg, db):
-                files = name == "nasfiles"
+                files = name.endswith("files")
                 if files and dbf is None:
                     dbf = State(os.path.join(APP_DIR, "state-fonesync.db"))
                     os.makedirs(cfg["files_local_folder"], exist_ok=True)

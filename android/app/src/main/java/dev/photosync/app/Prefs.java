@@ -122,5 +122,13 @@ public final class Prefs {
         return f.isEmpty() ? "/FoneSync" : "/" + f.replaceAll("^/+|/+$", "");
     }
 
+    /** FoneSync also with Google Drive (folder FoneSync there, next to PhotoSync). */
+    public static boolean filesDriveOn(Context c) { return get(c).getBoolean("files_drive", false); }
+
+    public static String filesDriveFolder(Context c) {
+        String f = get(c).getString("files_drive_folder", "FoneSync").trim().replaceAll("^/+|/+$", "");
+        return f.isEmpty() ? "FoneSync" : f;
+    }
+
     public static File filesTrash() { return new File(storage(), "FoneSync-Trash"); }
 }

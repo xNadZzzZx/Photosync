@@ -57,7 +57,11 @@ Besides photos, PhotoSync can keep **whole folders of any files** (Download, Doc
 2. Phone: Sync and settings → **FoneSync** → turn it on → **+ Add folder** for each folder (e.g. Download, Documents). Each appears on the NAS as *FoneSync/Download*, *FoneSync/Documents*. It uses the NAS settings of the NAS card.
 3. PC (optional): Settings → answer yes to FoneSync, pick a PC folder (default *FoneSync* in your user folder). The phone folders appear inside it.
 
-It's NAS only (not Google Drive / Proton) and keeps its own sync history, separate from the photos. Files deleted on the phone go to *FoneSync-Trash* on the phone (emptied after the Recycle bin's keep time), on the NAS to the FoneSync Recycle Bin, on the PC to PhotoSync's FoneSync trash. Downloads still in progress (.crdownload, .partial, .tmp) are skipped. A folder can't be in both the photo sync and FoneSync.
+Where to: the NAS (default), and optionally **Google Drive** (phone and PC: folder *FoneSync* there) and **Proton Drive** (PC, or the NAS itself - the phone can't talk to Proton directly yet, so phone folders reach Proton through the PC or NAS). Each place keeps its own sync history, separate from the photos.
+
+**Proton from the NAS:** add a second Task Scheduler task with
+`python3 /volume1/photo/photosync-nas.pyz /volume1/FoneSync --data /volume1/photo/.photosync-nas`
+(`--data` reuses the Proton sign-in of the photo task). The whole FoneSync shared folder then syncs with *My files/FoneSync* on Proton; its status file is the hidden *.PhotoSync NAS - status.txt* inside FoneSync. Files deleted on the phone go to *FoneSync-Trash* on the phone (emptied after the Recycle bin's keep time), on the NAS to the FoneSync Recycle Bin, on the PC to PhotoSync's FoneSync trash. Downloads still in progress (.crdownload, .partial, .tmp) are skipped. A folder can't be in both the photo sync and FoneSync.
 
 ## Proton Drive (PC only)
 

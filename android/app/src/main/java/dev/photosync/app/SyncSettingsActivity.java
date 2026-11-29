@@ -91,7 +91,10 @@ public class SyncSettingsActivity extends Activity {
         c = section(col, "📄", "FoneSync - folders with any files", () -> {
             if (!Prefs.filesOn(this)) return "Off";
             LinkedHashMap<String, File> f = Prefs.fileFolders(this);
-            return f.isEmpty() ? "On · no folders yet" : "On · " + String.join(", ", f.keySet()) + " ↔ " + Prefs.filesNasFolder(this);
+            List<String> to = new ArrayList<>();
+            if (prefs.getBoolean("files_nas", true)) to.add(Prefs.nasName(this));
+            if (Prefs.filesDriveOn(this)) to.add("Google Drive");
+            return f.isEmpty() ? "On · no folders yet" : "On · " + String.join(", ", f.keySet()) + " ↔ " + String.join(" + ", to);
         });
         small(c, "Keeps whole folders (Download, Documents... any files, not just photos) the same on this phone, "
                 + "your NAS and the PC, checked by fingerprint like the photos. On the NAS each folder goes into the "
@@ -103,7 +106,17 @@ public class SyncSettingsActivity extends Activity {
             refreshSummaries();
             if (on && !Prefs.fileFolders(this).isEmpty()) SyncWorker.runNow(this, false);
         });
+        CompoundButton fNas = toggle(c, "With the NAS", prefs.getBoolean("files_nas", true));
+        fNas.setOnCheckedChangeListener((btn, on) -> { prefs.edit().putBoolean("files_nas", on).apply(); refreshSummaries(); });
         filesNas = field(c, "NAS shared folder", Prefs.filesNasFolder(this), false);
+        CompoundButton fDrive = toggle(c, "With Google Drive too (folder \"" + Prefs.filesDriveFolder(this) + "\")", Prefs.filesDriveOn(this));
+        fDrive.setOnCheckedChangeListener((btn, on) -> {
+            prefs.edit().putBoolean("files_drive", on).apply();
+            refreshSummaries();
+            if (on && !prefs.getBoolean("signed_in", false)) toast("Sign in to Google Drive in its card below first");
+        });
+        small(c, "Proton Drive: the phone can't connect to Proton directly yet. Turn on FoneSync on the PC or the NAS "
+                + "with Proton, and these folders reach Proton from there.");
         fileFolderList = new LinearLayout(this);
         fileFolderList.setOrientation(LinearLayout.VERTICAL);
         c.addView(fileFolderList);
