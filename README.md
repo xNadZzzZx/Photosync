@@ -175,6 +175,10 @@ CLI commands remain available from an existing terminal: `PhotoSync.exe sync`, `
 
 > Don't choose a PC folder inside another sync application's folder. Two sync engines acting on the same files can conflict.
 
+### Windows synchronization progress
+
+The **Sync & activity** screen shows separate PhotoSync and FoneSync progress: completed and pending changes, failed operations, uploaded/downloaded files and bytes, estimated remaining planned bytes, and counts already matching when each target was scanned. The sidebar shows the current target and file. Counts update after each completed file or operation, not during individual byte transfers; a target being scanned has no known total yet. The last pass remains visible when idle. Preview mode does not replace actual sync progress. Statistics are per target (the same file transferred to two targets counts twice), not a count of unique photos across devices.
+
 ### Windows gallery and FoneSync browser
 
 The Windows desktop now uses Qt with the Android PhotoSync palette, docked rounded navigation, dark/light themes and gallery controls. Pictures, Videos, Favourites, Recent, Albums and Screenshots open the same locally synchronized photo library. Search by file or album name, choose a date group, adjust thumbnail sizes, or open the viewer for full-screen photos, slideshow, details and video playback on supported Windows codecs. Favourites stay local to this PC; dates currently use file modification times. Unsupported formats can be opened with their normal Windows application.
