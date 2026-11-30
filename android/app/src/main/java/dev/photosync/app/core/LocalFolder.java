@@ -1,6 +1,8 @@
 package dev.photosync.app.core;
 
 import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.*;
@@ -65,19 +67,28 @@ public class LocalFolder implements Sync.Local {
         return new HashMap<>(entries);
     }
 
-    private void walk(File dir, String prefix) {
+    /** Never return a partial inventory: the planner interprets absent paths as deletions. */
+    private void walk(File dir, String prefix) throws IOException {
         File[] kids = dir.listFiles();
-        if (kids == null) return;
+        if (kids == null) throw new IOException("Incomplete local scan: cannot list " + dir);
         for (File f : kids) {
             if (skipped(f.getName())) continue;
             String rel = prefix + f.getName();
-            if (f.isDirectory()) { walk(f, rel + "/"); continue; }
-            try {
-                long size = f.length(), mt = f.lastModified();
-                String[] h = state.cachedHash(rel, size, mt);
-                if (h == null) { h = hash(f); state.cacheHash(rel, size, mt, h[0], h[1]); }
-                entries.put(rel, new Sync.Entry(h[0], size, mt, null, h[1]));
-            } catch (IOException ignored) { /* being written; next run */ }
+            BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+            if (before.isDirectory()) { walk(f, rel + "/"); continue; }
+            if (!before.isRegularFile()) throw new IOException("Incomplete local scan: not a regular file: " + f);
+            long size = before.size(), mt = before.lastModifiedTime().toMillis();
+            String[] h = state.cachedHash(rel, size, mt);
+            if (h == null) {
+                h = hash(f);
+                BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                if (!after.isRegularFile() || after.size() != size
+                        || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                        || !Objects.equals(before.fileKey(), after.fileKey()))
+                    throw new IOException("Incomplete local scan: file changed while hashing: " + f);
+                state.cacheHash(rel, size, mt, h[0], h[1]);
+            }
+            entries.put(rel, new Sync.Entry(h[0], size, mt, null, h[1]));
         }
     }
 
