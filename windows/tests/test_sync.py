@@ -160,6 +160,52 @@ class SyncTests(unittest.TestCase):
         self.both()
         self.assertEqual(self.pc.read("a.jpg"), b"v2 edited")
 
+    def test_failed_download_preserves_original_and_history(self):
+        self.pc.write("a.jpg", b"original")
+        self.both()
+        before = self.phone.state.all()
+        self.pc.write("a.jpg", b"new version")
+        self.pc.sync()
+
+        def interrupted(entry, tmp):
+            with open(tmp, "wb") as f:
+                f.write(b"partial")
+            raise OSError("simulated interrupted download")
+
+        def corrupted(entry, tmp):
+            with open(tmp, "wb") as f:
+                f.write(b"bad version")  # same length as the new version
+
+        for download in (interrupted, corrupted):
+            with patch.object(self.drive, "download", side_effect=download):
+                self.assertEqual(self.phone.sync().get("errors"), 1)
+            self.assertEqual(self.phone.read("a.jpg"), b"original")
+            self.assertEqual(self.phone.state.all(), before)
+            self.assertEqual(self.phone.files(), {"a.jpg"})
+
+        with patch("photosync.localfs.os.replace", side_effect=OSError("simulated replacement failure")):
+            self.assertEqual(self.phone.sync().get("errors"), 1)
+        self.assertEqual(self.phone.read("a.jpg"), b"original")
+        self.assertEqual(self.phone.state.all(), before)
+        self.assertEqual(self.phone.files(), {"a.jpg"})
+
+        self.phone.sync()
+        self.assertEqual(self.phone.read("a.jpg"), b"new version")
+        self.assertEqual(self.phone.state.all(), self.pc.state.all())
+        self.assertEqual(self.phone.files(), {"a.jpg"})
+
+    def test_staging_files_are_unique_and_beside_destination(self):
+        local = LocalFS(self.phone.root, self.phone.db)
+        first = local.temp_path("album/a.jpg")
+        second = local.temp_path("album/a.jpg")
+        try:
+            self.assertNotEqual(first, second)
+            self.assertEqual(os.path.dirname(first), os.path.dirname(local.abspath("album/a.jpg")))
+            self.assertEqual(local.scan(), {})
+        finally:
+            os.unlink(first)
+            os.unlink(second)
+
     def test_edit_on_both_keeps_both(self):
         self.pc.write("a.jpg", b"v1")
         self.both()

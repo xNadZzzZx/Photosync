@@ -17,6 +17,7 @@ The same rules are implemented in the Android app (SyncPlanner.java).
 """
 from __future__ import annotations
 
+import os
 import posixpath
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -194,10 +195,17 @@ def execute(actions: list[Action], local, remote, state, device: str,
     def download(path):
         r = remote.entry(path)
         tmp = local.temp_path(path)
-        remote.download(r, tmp)
-        r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
-        e = local.finish_download(tmp, path, r)
-        state.set(path, e.hash, e.md5)
+        try:
+            remote.download(r, tmp)
+            r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
+            e = local.finish_download(tmp, path, r)
+            state.set(path, e.hash, e.md5)
+        finally:
+            # Remove only this transfer's staging file; the destination is never unlinked.
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     for a in actions:
         try:

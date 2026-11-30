@@ -29,6 +29,7 @@ public class SyncSimulation {
         Map<String, String> idToPath = new HashMap<>();
         Set<String> md5Only = new HashSet<>();   // paths for which "Drive" reports no SHA-256
         int uploads, downloads, n;
+        boolean interruptDownload, corruptDownload;
         Sync.Entry mk(String p) {
             n++; String id = "id" + n; idToPath.put(id, p);
             byte[] b = files.get(p);
@@ -47,7 +48,17 @@ public class SyncSimulation {
             uploads++; files.put(p, Files.readAllBytes(f.toPath())); Sync.Entry e = mk(p); entries.put(p, e); return e;
         }
         public void download(Sync.Entry e, File dest) throws IOException {
-            downloads++; Files.write(dest.toPath(), files.get(idToPath.get(e.id)));
+            downloads++;
+            byte[] data = files.get(idToPath.get(e.id));
+            if (interruptDownload) {
+                Files.write(dest.toPath(), Arrays.copyOf(data, data.length / 2));
+                throw new IOException("Simulated interrupted download");
+            }
+            if (corruptDownload) {
+                data = data.clone();
+                data[0] ^= 1;
+            }
+            Files.write(dest.toPath(), data);
         }
         public void trash(String p) { files.remove(p); entries.remove(p); }
         public void move(String s, String d) {
@@ -161,6 +172,43 @@ public class SyncSimulation {
                 "file disappearing during scan stops sync without remote deletes");
         phone.sync();
         check(remoteBefore.equals(drive.files.keySet()), "normal sync resumes after transient scan failure");
+
+        FakeDrive replacementDrive = new FakeDrive();
+        Device writer = new Device(base, "writer", replacementDrive);
+        Device reader = new Device(base, "reader", replacementDrive);
+        writer.write("a.jpg", "original");
+        writer.sync(); reader.sync();
+        Map<String, String> beforeReplacement = reader.st.all();
+        writer.write("a.jpg", "new version");
+        writer.sync();
+        File original = new File(reader.root, "a.jpg");
+        replacementDrive.interruptDownload = true;
+        Map<String, Integer> interrupted = reader.sync();
+        check(interrupted.getOrDefault("errors", 0) == 1
+                && new String(Files.readAllBytes(original.toPath())).equals("original")
+                && reader.st.all().equals(beforeReplacement)
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "interrupted download preserves original, history and cleans staging file");
+        replacementDrive.interruptDownload = false;
+        replacementDrive.corruptDownload = true;
+        Map<String, Integer> corrupted = reader.sync();
+        check(corrupted.getOrDefault("errors", 0) == 1
+                && new String(Files.readAllBytes(original.toPath())).equals("original")
+                && reader.st.all().equals(beforeReplacement)
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "same-size corrupt download preserves original and history");
+        replacementDrive.corruptDownload = false;
+        reader.sync();
+        check(new String(Files.readAllBytes(original.toPath())).equals("new version")
+                && reader.st.all().equals(writer.st.all())
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "successful retry atomically replaces original");
+        LocalFolder staged = new LocalFolder(reader.root, reader.trash, reader.st, null);
+        File first = staged.tempFile("a.jpg"), second = staged.tempFile("a.jpg");
+        check(!first.equals(second) && first.getParentFile().equals(original.getParentFile())
+                && LocalFolder.skipped(first.getName()) && LocalFolder.skipped(second.getName()),
+                "concurrent staging paths are distinct, hidden and beside destination");
+        first.delete(); second.delete();
 
         for (int i = 0; i < 40; i++) pc.write("bulk/" + i + ".jpg", "x" + i);
         pc.sync(); phone.sync();

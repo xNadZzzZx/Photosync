@@ -6,6 +6,7 @@ import shutil
 import stat
 import sys
 import time
+import uuid
 
 from .engine import Entry, same_content
 
@@ -80,9 +81,15 @@ class LocalFS:
         return self.entries[rel]
 
     def temp_path(self, rel: str) -> str:
-        p = self.abspath(rel) + TEMP_SUFFIX
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        return p
+        parent = os.path.dirname(self.abspath(rel))
+        os.makedirs(parent, exist_ok=True)
+        # Unique staging file on the same filesystem as the final destination.
+        # Use the normal file-creation mode (subject to umask / inherited ACL)
+        # so a NAS-side sync does not unexpectedly make shared files private.
+        path = os.path.join(parent, ".photosync-" + uuid.uuid4().hex + TEMP_SUFFIX)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        os.close(fd)
+        return path
 
     def finish_download(self, tmp: str, rel: str, remote: Entry) -> Entry:
         sha, md5 = hash_file(tmp)

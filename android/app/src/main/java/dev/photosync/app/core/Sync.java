@@ -267,9 +267,14 @@ public final class Sync {
     private static void download(Local local, Remote remote, StateStore state, String path) throws IOException {
         Entry r = remote.entry(path);
         File tmp = local.tempFile(path);
-        remote.download(r, tmp);
-        r = remote.entry(path);         // a remote may only learn the fingerprint while downloading
-        Entry e = local.finishDownload(tmp, path, r);
-        state.set(path, e.hash, e.md5);
+        try {
+            remote.download(r, tmp);
+            r = remote.entry(path);         // a remote may only learn the fingerprint while downloading
+            Entry e = local.finishDownload(tmp, path, r);
+            state.set(path, e.hash, e.md5);
+        } finally {
+            // Only this transfer's staging file; never the original or final destination.
+            tmp.delete();
+        }
     }
 }
