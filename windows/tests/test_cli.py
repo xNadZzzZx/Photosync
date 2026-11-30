@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -14,6 +15,48 @@ import fake_synology as F  # noqa: E402
 
 
 class CliTest(unittest.TestCase):
+    def test_exact_approval_does_not_authorize_another_target(self):
+        from test_sync import FakeDrive
+        from photosync.engine import MassDeleteError
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCALAPPDATA": os.path.join(tmp, "appdata")}):
+            cli = importlib.import_module("cli")
+            importlib.reload(cli)
+            photo = os.path.join(tmp, "photos")
+            files = os.path.join(tmp, "files")
+            for root in (photo, files):
+                os.makedirs(root)
+                for i in range(4):
+                    with open(os.path.join(root, f"{i}.jpg"), "wb") as f:
+                        f.write(str(i).encode())
+            cfg = cli.load_config()
+            cfg.update(local_folder=photo, files_local_folder=files)
+            a, b = FakeDrive(), FakeDrive()
+            targets = [("PhotoSync NAS", "nas", lambda _: a),
+                       ("FoneSync NAS", "nasfiles", lambda _: b)]
+            with patch.object(cli, "targets", return_value=targets):
+                cli.sync_once(cfg)
+                for root in (photo, files):
+                    for i in (0, 1):
+                        os.unlink(os.path.join(root, f"{i}.jpg"))
+                with self.assertRaises(MassDeleteError):
+                    cli.sync_once(cfg)
+                self.assertEqual(len(a.files), 4)
+                self.assertEqual(len(b.files), 4)
+                pending = {}
+                cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None, approval_requests=pending)
+                self.assertEqual(set(pending), {"nas", "nasfiles"})
+                stale = pending["nas"][1]
+                os.unlink(os.path.join(photo, "2.jpg"))
+                with self.assertRaises(MassDeleteError):
+                    cli.sync_once(cfg, approved_plan=("nas", stale))
+                self.assertEqual(len(a.files), 4)
+                pending = {}
+                cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None, approval_requests=pending)
+                with self.assertRaises(MassDeleteError):  # FoneSync is still blocked
+                    cli.sync_once(cfg, approved_plan=("nas", pending["nas"][1]))
+                self.assertEqual(set(a.files), {"3.jpg"})
+                self.assertEqual(len(b.files), 4)
+
     def test_sync_command_with_nas(self):
         tmp = tempfile.mkdtemp()
         try:

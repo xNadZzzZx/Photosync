@@ -226,6 +226,39 @@ public class SyncSimulation {
         try { phone.sync(); } catch (Sync.MassDeleteException e) { blocked = true; }
         check(blocked && drive.files.size() >= 40, "mass delete is blocked");
 
+        List<Sync.Action> deletes = new ArrayList<>();
+        Map<String, Sync.Entry> victims = new HashMap<>();
+        for (int i = 0; i < 21; i++) {
+            String p = "folder/" + i;
+            deletes.add(new Sync.Action("delete_remote", p, null, "deleted locally"));
+            victims.put(p, new Sync.Entry("hash" + i, 5, 1, p, "md5" + i));
+        }
+        blocked = false;
+        try { Sync.checkSafety(deletes, 100000, 20, .25); } catch (Sync.MassDeleteException e) { blocked = true; }
+        check(blocked, "absolute limit protects large libraries even below percentage limit");
+        blocked = false;
+        try { Sync.checkSafety(deletes.subList(0, 2), 3, 20, .25); } catch (Sync.MassDeleteException e) { blocked = true; }
+        check(blocked, "relative limit protects small libraries");
+        Sync.checkSafety(deletes.subList(0, 1), 1, 20, .25);
+        Sync.checkSafety(deletes.subList(0, 20), 1000, 20, .25);
+        String approved = Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas");
+        Collections.reverse(deletes);
+        check(approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas"))
+                && !approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nasfiles"))
+                && !approved.equals(Sync.deletionToken(deletes.subList(0, 20), Collections.emptyMap(), victims, "nas")),
+                "approval is independent of order but bound to target and exact deletion paths");
+        victims.get("folder/0").hash = "edited";
+        check(!approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas")),
+                "changed deletion victim requires fresh approval");
+        List<Sync.Action> approvedPlan = Sync.plan(new LocalFolder(phone.root, phone.trash, phone.st, null).scan(),
+                drive.listAll(), phone.st.all(), phone.st.md5s());
+        LocalFolder approvedLocal = new LocalFolder(phone.root, phone.trash, phone.st, null);
+        approvedLocal.scan();
+        Map<String, Integer> approvedCounts = Sync.execute(approvedPlan, approvedLocal, drive, phone.st, "phone",
+                "20261130-2200", s -> {});
+        check(approvedCounts.getOrDefault("delete_remote", 0) == 40
+                && !drive.files.containsKey("bulk/0.jpg"), "explicitly approved mass delete still executes");
+
         System.out.println(failures == 0 ? "\nALL PASSED" : "\n" + failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
     }

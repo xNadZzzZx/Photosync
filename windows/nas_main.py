@@ -170,9 +170,10 @@ class Run:
                 allow = os.path.exists(self.allow_file)
                 if not allow:
                     check_safety(actions, max(len(S), 1), 20, 0.25)
-                counts = execute(actions, local, remote, ts, "NAS", time.strftime("%Y%m%d-%H%M"), self.log)
+                # Consume the explicit one-shot marker before execution, even if a crash interrupts sync.
                 if allow:
                     os.remove(self.allow_file)
+                counts = execute(actions, local, remote, ts, "NAS", time.strftime("%Y%m%d-%H%M"), self.log)
                 counts.pop("record", None)
                 counts.pop("forget", None)
                 names = {"upload": "uploaded to Proton", "download": "downloaded to the NAS",

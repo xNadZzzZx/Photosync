@@ -38,6 +38,39 @@ public class SyncSettingsActivity extends Activity {
     private final java.util.List<Runnable> summaries = new java.util.ArrayList<>();
     private TextView statusIcon;
 
+    private void reviewDeletes() {
+        List<String> names = new ArrayList<>(), labels = new ArrayList<>();
+        for (String name : SyncWorker.DELETE_TARGETS) {
+            if (SyncWorker.pendingToken(this, name).isEmpty()) continue;
+            names.add(name);
+            labels.add(SyncWorker.pendingSummary(this, name).split("\n", 2)[0]);
+        }
+        if (names.isEmpty()) {
+            new android.app.AlertDialog.Builder(this).setTitle("No paused deletions")
+                    .setMessage("Run Preview first, or sync until a deletion plan is paused.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Choose the paused sync target")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    String name = names.get(which);
+                    String token = SyncWorker.pendingToken(this, name);
+                    String summary = SyncWorker.pendingSummary(this, name);
+                    new android.app.AlertDialog.Builder(this).setTitle("Approve this deletion plan?")
+                            .setMessage(summary + "\n\nOnly approve if these deletions are intended. "
+                                    + "The plan will be checked again before syncing.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Allow once", (dialog, w) -> {
+                                if (token.isEmpty() || !token.equals(SyncWorker.pendingToken(this, name))) {
+                                    toast("The plan changed. Review it again.");
+                                    return;
+                                }
+                                SyncWorker.approveDeletion(this, name, token);
+                                toast("Approved this plan - sync requested");
+                            }).show();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
@@ -231,13 +264,8 @@ public class SyncSettingsActivity extends Activity {
 
         // ---- Advanced
         c = section(col, "🛠", "Advanced", () -> "Large deletes, log");
-        small(c, "If many photos were deleted at once, sync pauses to be safe. Allow it once if that was you:");
-        c.addView(Ui.button(this, "Allow a large delete once", false, v -> {
-            prefs.edit().putBoolean("allow_mass_delete_once_google", true)
-                    .putBoolean("allow_mass_delete_once_nas", true).apply();
-            SyncWorker.runNow(this, false);
-            toast("Allowed once - syncing");
-        }), wrap());
+        small(c, "Large deletions pause sync. Review the planned deletions and approve only the intended PhotoSync or FoneSync target. A changed plan requires another approval.");
+        c.addView(Ui.button(this, "Review / allow deletes once", false, v -> reviewDeletes()), wrap());
         TextView logTitle = Ui.label(this, "Log (newest at the bottom)", 13, Ui.sub(this), true);
         logTitle.setPadding(0, dp(16), 0, dp(6));
         c.addView(logTitle);

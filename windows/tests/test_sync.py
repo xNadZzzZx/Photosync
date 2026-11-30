@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from photosync.engine import Entry, plan, execute, check_safety, MassDeleteError  # noqa: E402
+from photosync.engine import Entry, Action, plan, execute, check_safety, MassDeleteError, deletion_token  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.state import State  # noqa: E402
 
@@ -289,6 +289,26 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(MassDeleteError):
             self.phone.sync()
         self.assertEqual(len(self.drive.files), 40)
+        # Explicit one-shot approval still permits the intended deletion.
+        counts = self.phone.sync(safety=False)
+        self.assertEqual(counts.get("delete_remote"), 40)
+        self.assertEqual(self.drive.files, {})
+
+    def test_independent_deletion_limits_and_plan_approval(self):
+        actions = [Action("delete_remote", f"album/{i}.jpg") for i in range(21)]
+        victims = {a.path: Entry("sha" + a.path, 10, 123, a.path, "md5") for a in actions}
+        with self.assertRaises(MassDeleteError):
+            check_safety(actions, 100000, 20, .25)
+        with self.assertRaises(MassDeleteError):
+            check_safety(actions[:2], 3, 20, .25)
+        check_safety(actions[:1], 1, 20, .25)
+        check_safety(actions[:20], 1000, 20, .25)
+        token = deletion_token(actions, {}, victims, "nas")
+        self.assertEqual(token, deletion_token(list(reversed(actions)), {}, victims, "nas"))
+        self.assertNotEqual(token, deletion_token(actions, {}, victims, "nasfiles"))
+        self.assertNotEqual(token, deletion_token(actions[:20], {}, victims, "nas"))
+        victims[actions[0].path].hash = "edited"
+        self.assertNotEqual(token, deletion_token(actions, {}, victims, "nas"))
 
     @unittest.skipIf(sys.platform == "win32", "Windows uses the Recycle Bin")
     def test_deleted_files_go_to_trash_not_gone(self):
