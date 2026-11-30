@@ -13,7 +13,7 @@ from .gallery_model import scan_library, select_media, albums, date_group, is_li
 from .qt_common import Tasks, button, title, decode_image
 from .qt_files import open_local
 
-SECTIONS=("Pictures","Videos","Favourites","Recent","Albums","Screenshots")
+SECTIONS=("Pictures","Videos","Favourites","Recently added","Albums","Screenshots")
 
 class Viewer(QDialog):
     def __init__(self, gallery, items, index):
@@ -93,7 +93,7 @@ class Viewer(QDialog):
         self.player.setSource(QUrl())
         self.name.setText(x.name)
         self.fav.setText("♥  Favourite" if x.relative in self.gallery.favourites else "♡  Favourite")
-        self.caption.setText(f"{self.index+1:,} / {len(self.items):,}    ·    {datetime.fromtimestamp(x.modified):%d %b %Y  %H:%M}")
+        self.caption.setText(f"{self.index+1:,} / {len(self.items):,}    ·    {datetime.fromtimestamp(x.taken):%d %b %Y  %H:%M}")
         self.play.setVisible(x.video)
         self.position.setVisible(x.video)
         if self.pending:
@@ -140,7 +140,7 @@ class Viewer(QDialog):
 
     def details(self):
         x=self.current
-        QMessageBox.information(self,"Details",f"{x.relative}\n{x.size:,} bytes\n{datetime.fromtimestamp(x.modified):%Y-%m-%d %H:%M}")
+        QMessageBox.information(self,"Details",f"{x.relative}\n{x.size:,} bytes\n{datetime.fromtimestamp(x.taken):%Y-%m-%d %H:%M}")
 
     def play_pause(self):
         if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState:
@@ -207,7 +207,7 @@ class Gallery(QWidget):
         self.info=title("No photos loaded","Muted")
         tools.addWidget(self.info,1)
         self.sort=QComboBox()
-        self.sort.addItems(["Newest first","Oldest first","Name A-Z","Largest files"])
+        self.sort.addItems(["Newest first","Oldest first","Date added – newest first","Date added – oldest first","Name A-Z","Largest files"])
         tools.addWidget(self.sort)
         self.group=QComboBox()
         self.group.addItems(["Day","Month","Year","None"])
@@ -303,7 +303,7 @@ class Gallery(QWidget):
                     pass
                 self.render()
             self.status.setText("Refreshing synchronized files…")
-            self.scan=self.scan_tasks.submit(lambda:scan_library(path),self.loaded,self.failed)
+            self.scan=self.scan_tasks.submit(lambda:scan_library(path, os.path.join(self.cli.APP_DIR,"gallery-dates.db")),self.loaded,self.failed)
         except Exception as e:
             self.failed(str(e))
 
@@ -313,7 +313,7 @@ class Gallery(QWidget):
             self.items=items
             self.render()
         self.emit_counts()
-        self.status.setText("Local synchronized library · dates by file modification · favourites on this PC")
+        self.status.setText("Local synchronized library · capture dates · recently added on this device · favourites on this PC")
 
     def failed(self,error):
         self.scan=None
@@ -325,7 +325,7 @@ class Gallery(QWidget):
     def emit_counts(self):
         self.counts_changed.emit({"Pictures":len(self.items),"Videos":sum(x.video for x in self.items),
             "Favourites":sum(x.relative in self.favourites for x in self.items),
-            "Recent":len(select_media(self.items,"Recent")),"Albums":len(albums(self.items)),
+            "Recently added":len(select_media(self.items,"Recently added")),"Albums":len(albums(self.items)),
             "Screenshots":sum("screenshot" in x.relative.casefold() for x in self.items)})
 
     def render(self):
@@ -340,6 +340,7 @@ class Gallery(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self.heading.setText(self.album or self.section)
+        self.sort.setEnabled(self.section != "Recently added")
         self.back.setVisible(bool(self.album))
         section="Pictures" if self.section in ("Albums","Screenshots") else self.section
         self.visible=select_media(self.items,section,self.search.text(),self.album,self.favourites,self.sort.currentText())
@@ -358,10 +359,11 @@ class Gallery(QWidget):
         cols=max(1,(width-6)//(side+6))
         side=max(72,min(270,(width-6)//cols-6))
         row,col,last=0,0,None
-        group=self.group.currentText() if not is_albums and self.sort.currentText() in ("Newest first","Oldest first") else "None"
+        by_added=self.section=="Recently added" or self.sort.currentText().startswith("Date added")
+        group=self.group.currentText() if not is_albums and (by_added or self.sort.currentText() in ("Newest first","Oldest first")) else "None"
         current=cards[self.page*self.PAGE:(self.page+1)*self.PAGE]
         for item,target,count in current:
-            heading=date_group(item,group)
+            heading=date_group(item,group,by_added)
             if heading and heading!=last:
                 if col:
                     row+=1

@@ -35,7 +35,7 @@ import dev.photosync.app.SyncWorker;
 public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, PeopleGrid.Listener {
     enum Section { PICTURES, VIDEOS, FAVOURITES, RECENT, ALBUMS, PEOPLE, HIDDEN, SEARCH }
 
-    private static final String[] NAMES = {"Pictures", "Videos", "Favourites", "Recent", "Albums", "People", "Hidden albums", "Search"};
+    private static final String[] NAMES = {"Pictures", "Videos", "Favourites", "Recently added", "Albums", "People", "Hidden albums", "Search"};
     private PeopleGrid peopleGrid;
     private Section section = Section.PICTURES, beforeSearch = Section.PICTURES;
     private GalleryGrid photos;
@@ -184,7 +184,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     private static final Map<String, String> ICONS = new HashMap<>();
     static {
-        String[][] m = {{"Pictures", "🖼"}, {"Videos", "🎬"}, {"Favourites", "♥"}, {"Recent", "🕘"}, {"Albums", "📁"},
+        String[][] m = {{"Pictures", "🖼"}, {"Videos", "🎬"}, {"Favourites", "♥"}, {"Recently added", "🕘"}, {"Albums", "📁"},
                 {"People", "👤"}, {"Hidden albums", "🙈"}, {"Hidden", "🙈"}, {"Search", "🔍"}, {"Screenshots", "📱"},
                 {"Locked album", "🔒"}, {"Clean up", "🧹"}, {"Map", "🗺"}, {"Recycle bin", "🗑"}, {"Sync and settings", "⚙"}};
         for (String[] x : m) ICONS.put(x[0], x[1]);
@@ -242,8 +242,8 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
     private List<MediaRepo.Media> recent(List<MediaRepo.Media> vis) {
         long since = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
         List<MediaRepo.Media> out = new ArrayList<>();
-        for (MediaRepo.Media m : vis) if (m.file.lastModified() >= since) out.add(m);
-        out.sort((a, b) -> Long.compare(b.file.lastModified(), a.file.lastModified()));
+        for (MediaRepo.Media m : vis) if (m.added >= since) out.add(m);
+        out.sort((a, b) -> Long.compare(b.added, a.added));
         return out;
     }
 
@@ -308,9 +308,10 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             } else {
                 List<MediaRepo.Media> list = section == Section.RECENT ? mediaFor(section)
                         : Library.sortedMedia(this, mediaFor(section));
-                photos.setItems(list);
+                photos.setItems(list, section == Section.RECENT);
                 String none = section == Section.FAVOURITES ? "No favourites yet. Tap ♡ when viewing a picture."
                         : section == Section.SEARCH ? (query.trim().isEmpty() ? searchHint() : "Nothing found.")
+                        : section == Section.RECENT ? "No pictures or videos added in the last 30 days."
                         : section == Section.VIDEOS ? "No videos." : "No pictures or videos yet.";
                 android.view.View body = list.isEmpty() ? empty(none) : photos.container;
                 if (section == Section.SEARCH) {
@@ -438,7 +439,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
             PopupMenu pm = new PopupMenu(this, more);
             if (mediaSection()) {
                 pm.getMenu().add(0, 1, 0, "Select");
-                pm.getMenu().add(0, 9, 1, "Sort pictures…");
+                if (section != Section.RECENT) pm.getMenu().add(0, 9, 1, "Sort pictures…");
                 pm.getMenu().add(0, 10, 1, "Group by…");
                 pm.getMenu().add(0, 5, 1, "Slideshow");
             } else if (albumsSection()) {

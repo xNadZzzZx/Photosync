@@ -9,7 +9,7 @@ from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 
-ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
+ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
 
 class Window(QMainWindow):

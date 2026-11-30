@@ -104,6 +104,15 @@ public class SyncSimulation {
     }
 
     public static void main(String[] args) throws Exception {
+        long originalDate = MediaDates.exif("2015:06:15 12:00:00", "+02:00");
+        check(originalDate > 0 && originalDate == MediaDates.video("20150615T100000.000Z"),
+                "capture date preserves EXIF offset and video creation timestamp");
+        long namedDate = MediaDates.filename("IMG_20150615_120000.jpg");
+        check(namedDate > 0 && MediaDates.filename("IMG_20230231.jpg") == 0,
+                "filename dates are recognized and invalid calendar dates rejected");
+        check(MediaDates.capture(originalDate, 200, namedDate, 300) == originalDate
+                && MediaDates.capture(0, 300, namedDate, 300) == namedDate,
+                "embedded capture date outranks import date; filename fallback beats copied file time");
         File base = Files.createTempDirectory("ps").toFile();
         FakeDrive drive = new FakeDrive();
         Device pc = new Device(base, "pc", drive), phone = new Device(base, "phone", drive);

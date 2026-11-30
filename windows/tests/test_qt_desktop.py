@@ -68,6 +68,10 @@ class DesktopTest(unittest.TestCase):
             try:
                 self.wait_for(lambda:len(window.gallery.items)==1)
                 self.assertEqual(window.gallery.items[0].relative,"DCIM/Camera/phone.jpg")
+                window.navigate("Recently added")
+                self.assertEqual(len(window.gallery.visible),1)
+                self.assertFalse(window.gallery.sort.isEnabled())
+                window.navigate("Pictures")
                 self.wait_for(lambda:len(window.gallery.cache)>0)
                 viewer=Viewer(window.gallery,window.gallery.items,0)
                 viewer.show()

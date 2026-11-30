@@ -43,7 +43,7 @@ public class GalleryGrid {
     private final List<Object> rows = new ArrayList<>();        // String header or Media
     private final List<MediaRepo.Media> items = new ArrayList<>();
     private final Set<Long> selected = new LinkedHashSet<>();
-    private boolean selecting;
+    private boolean selecting, byAdded;
     private int sizeIdx;
     private final String key;
 
@@ -65,6 +65,7 @@ public class GalleryGrid {
             Object r = pos < rows.size() ? rows.get(pos) : null;
             if (!(r instanceof MediaRepo.Media)) return null;
             MediaRepo.Media m = (MediaRepo.Media) r;
+            if (byAdded) return monthLabel(m.added);
             int ps = Library.photoSort(c);
             return ps == 4 ? m.name.substring(0, 1).toUpperCase(Locale.ROOT)
                     : ps == 5 ? android.text.format.Formatter.formatShortFileSize(c, m.size)
@@ -147,16 +148,19 @@ public class GalleryGrid {
         return new SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(new Date(ms));
     }
 
-    public void setItems(List<MediaRepo.Media> list) {
+    public void setItems(List<MediaRepo.Media> list) { setItems(list, false); }
+
+    public void setItems(List<MediaRepo.Media> list, boolean byAdded) {
+        this.byAdded = byAdded;
         items.clear();
         items.addAll(list);
         rows.clear();
         String last = null;
-        boolean grouped = headers && Library.grouped(c);
+        boolean grouped = headers && (byAdded ? Library.group(c) != 3 : Library.grouped(c));
         int group = Library.group(c);
         for (MediaRepo.Media m : list) {
             if (grouped) {
-                long d = Library.dateOf(c, m);
+                long d = byAdded ? m.added : Library.dateOf(c, m);
                 String h = group == 1 ? monthLabel(d) : group == 2 ? yearLabel(d) : dayLabel(d);
                 if (!h.equals(last)) { rows.add(h); last = h; }
             }

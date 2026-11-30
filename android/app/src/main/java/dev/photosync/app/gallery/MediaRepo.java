@@ -32,7 +32,8 @@ public final class MediaRepo {
         public final boolean indexed;
         public final File file;
         public final String name;
-        public final long date, size;    // date: when taken (or modified), ms
+        public long date, added;       // capture date and first observed import date, ms
+        public final long size;
         public final int width, height;
         public final boolean video;
         public final long duration;
@@ -42,7 +43,7 @@ public final class MediaRepo {
         Media(long id, Uri uri, boolean indexed, File file, String name, long date, long size,
               int w, int h, boolean video, long duration) {
             this.id = id; this.uri = uri; this.indexed = indexed; this.file = file; this.name = name;
-            this.date = date; this.size = size; this.width = w; this.height = h; this.video = video; this.duration = duration;
+            this.date = date; this.added = date; this.size = size; this.width = w; this.height = h; this.video = video; this.duration = duration;
         }
     }
 
@@ -58,7 +59,7 @@ public final class MediaRepo {
     private static final Set<String> ASKED = new HashSet<>();
 
     private static final class Row {
-        long id, taken, size, duration; int w, h; boolean video;
+        long id, taken, added, size, duration; int w, h; boolean video;
     }
 
     public static String ext(String name) {
@@ -76,6 +77,7 @@ public final class MediaRepo {
             walk(root, false, index, out, toIndex);
         }
         addCloud(c, out);
+        GalleryDates.apply(c, out);
         synchronized (ASKED) { toIndex.removeAll(ASKED); ASKED.addAll(toIndex); }
         if (!toIndex.isEmpty())     // tell Android about files it has missed (once each); the gallery refreshes when it's done
             MediaScannerConnection.scanFile(c, toIndex.toArray(new String[0]), null, null);
@@ -113,7 +115,8 @@ public final class MediaRepo {
         String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATA,
                 MediaStore.MediaColumns.DATE_TAKEN, MediaStore.Files.FileColumns.SIZE,
                 MediaStore.Files.FileColumns.WIDTH, MediaStore.Files.FileColumns.HEIGHT,
-                MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DURATION};
+                MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DURATION,
+                MediaStore.MediaColumns.DATE_ADDED};
         String sel = MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
                 + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + "," + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
         try (Cursor cur = c.getContentResolver().query(MediaStore.Files.getContentUri("external"), cols, sel, null, null)) {
@@ -126,6 +129,7 @@ public final class MediaRepo {
                 r.w = cur.getInt(4); r.h = cur.getInt(5);
                 r.video = cur.getInt(6) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
                 r.duration = cur.getLong(7);
+                r.added = cur.getLong(8) * 1000L;
                 m.put(path, r);
             }
         } catch (Exception ignored) { /* index unavailable: the folders are still read */ }
@@ -147,8 +151,10 @@ public final class MediaRepo {
             if (r != null) {
                 Uri uri = ContentUris.withAppendedId(r.video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                         : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, r.id);
-                out.add(new Media(r.id, uri, true, f, n, r.taken > 0 ? r.taken : f.lastModified(), r.size,
-                        r.w, r.h, r.video, r.duration));
+                Media m = new Media(r.id, uri, true, f, n, r.taken > 0 ? r.taken : f.lastModified(), r.size,
+                        r.w, r.h, r.video, r.duration);
+                m.added = r.added;
+                out.add(m);
             } else {
                 out.add(new Media(-(f.getPath().hashCode() & 0x7fffffffL) - 1, Uri.fromFile(f), false, f, n,
                         f.lastModified(), f.length(), 0, 0, video, 0));
