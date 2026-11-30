@@ -17,13 +17,13 @@ FILES = {}            # nas path -> {"data": bytes, "mtime": int}
 DIRS = {"/photo"}
 SESSIONS = set()
 TASKS = {}
-CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0, "MD5_599": 0, "stops": 0}
+CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0, "MD5_599": 0, "stops": 0, "CORRUPT_UPLOAD": False}
 SERVER_ID = "SID-1234"
 
 
 def reset():
     FILES.clear(); DIRS.clear(); DIRS.add("/photo"); SESSIONS.clear(); TASKS.clear()
-    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True, MD5_599=0, stops=0)
+    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True, MD5_599=0, stops=0, CORRUPT_UPLOAD=False)
 
 
 def _paths(v):
@@ -185,6 +185,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in FILES and p.get("overwrite") not in ("true", "overwrite"):
             return self.err(414)
         mtime = int(p["mtime"]) // 1000 if p.get("mtime") else int(time.time())
+        if CFG["CORRUPT_UPLOAD"] and not fname.startswith(".") and data:
+            data = bytes([data[0] ^ 1]) + data[1:]  # corrupt the contents without changing the length
         FILES[path] = {"data": data, "mtime": mtime}
         return self.ok()
 

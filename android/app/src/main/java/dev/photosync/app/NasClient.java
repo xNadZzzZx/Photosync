@@ -511,12 +511,24 @@ public class NasClient implements Sync.Remote {
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
         String nasPath = abs(rel);
         int i = nasPath.lastIndexOf('/');
+        long size = file.length(), originalMtime = file.lastModified();
+        String expected = localMd5(file);
+        if (file.length() != size || file.lastModified() != originalMtime)
+            throw new IOException("Local file changed while preparing upload: " + rel);
+        // Invalidate the old fingerprint before writing: an unsuccessful upload may have changed the remote.
+        if (cache != null) cache.forgetRemote(rel);
+        entries.remove(rel);
+        indexChanged = true;
         rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs);
         long[] si = info(nasPath);
-        // the upload succeeded; same size = same file (asking the NAS for an MD5 is slow and it sometimes loses the task)
-        if (si[0] != file.length())
-            throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
-        String md5 = localMd5(file);
+        if (si[0] != size)
+            throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + size + " bytes)", 0);
+        // Never substitute a local checksum for a checksum of the actual remote bytes.
+        String md5 = md5Of(nasPath);
+        long[] after = info(nasPath);
+        if (!expected.equals(md5) || !Arrays.equals(si, after)
+                || file.length() != size || file.lastModified() != originalMtime)
+            throw new IOException("NAS upload verification failed: " + rel);
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);

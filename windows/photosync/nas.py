@@ -389,13 +389,30 @@ class Nas:
     def upload(self, local_path, rel, mtime) -> Entry:
         nas_path = self._abs(rel)
         nas_dir, name = nas_path.rsplit("/", 1)
-        size = os.path.getsize(local_path)
+        before = os.stat(local_path)
+        size = before.st_size
+        expected = _local_md5(local_path)
+
+        def unchanged():
+            current = os.stat(local_path)
+            return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
+                current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+
+        if not unchanged():
+            raise NasError(f"Local file changed while preparing upload: {rel}")
+        # Invalidate the old fingerprint before writing. A failed transfer may have changed the NAS.
+        if self.state:
+            self.state.forget_remote(rel)
+        self.entries.pop(rel, None)
+        self._index_changed = True
         self._raw_upload(local_path, nas_dir, name, mtime)
         nsize, nmtime = self._info(nas_path)
-        # the upload succeeded; same size = same file (NAS MD5 tasks are slow and DSM sometimes loses them)
         if nsize != size:
             raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
-        md5 = _local_md5(local_path)
+        # Check the actual remote bytes, never the source file alone.
+        md5 = self.md5_of(nas_path)
+        if md5 != expected or self._info(nas_path) != (nsize, nmtime) or not unchanged():
+            raise NasError(f"NAS upload verification failed: {rel}")
         if self.state:
             self.state.cache_remote_md5(rel, nsize, nmtime, md5)
         e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
