@@ -1,0 +1,451 @@
+"""Android-inspired photo gallery and native Qt media viewer."""
+import json
+import os
+from collections import OrderedDict
+from datetime import datetime
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal
+from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
+    QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
+from .gallery_model import scan_library, select_media, albums, date_group, is_link
+from .qt_common import Tasks, button, title, decode_image
+from .qt_files import open_local
+
+SECTIONS=("Pictures","Videos","Favourites","Recent","Albums","Screenshots")
+
+class Viewer(QDialog):
+    def __init__(self, gallery, items, index):
+        super().__init__(gallery)
+        self.gallery,self.items,self.index=gallery,items,index
+        self.setWindowTitle("PhotoSync · Viewer")
+        self.resize(1050,740)
+        self.tasks=Tasks(self,1)
+        self.generation=0
+        self.pending=None
+        self.image_data=None
+        self.slides=QTimer(self)
+        self.slides.setInterval(3000)
+        self.slides.timeout.connect(lambda:self.move(1))
+        l=QVBoxLayout(self)
+        top=QHBoxLayout()
+        self.name=title("","Heading")
+        self.name.setWordWrap(True)
+        top.addWidget(self.name,1)
+        self.fav=button("♡",self.star)
+        top.addWidget(self.fav)
+        top.addWidget(button("Details",self.details))
+        top.addWidget(button("Open file",lambda:open_local(self.current.path,self)))
+        top.addWidget(button("Full screen",self.full))
+        l.addLayout(top)
+        self.stack=QStackedWidget()
+        self.image=QLabel()
+        self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.stack.addWidget(self.image)
+        self.video=QVideoWidget()
+        self.stack.addWidget(self.video)
+        l.addWidget(self.stack,1)
+        self.player=QMediaPlayer(self)
+        self.audio=QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoOutput(self.video)
+        playback=QHBoxLayout()
+        self.play=button("▶ Play / pause",self.play_pause)
+        self.position=QSlider(Qt.Orientation.Horizontal)
+        self.position.sliderMoved.connect(self.player.setPosition)
+        self.player.positionChanged.connect(self.position.setValue)
+        self.player.durationChanged.connect(lambda n:self.position.setRange(0,min(n,2147483647)))
+        self.player.errorOccurred.connect(lambda *_:self.caption.setText("Video playback unavailable. Try Open file."))
+        playback.addWidget(self.play)
+        playback.addWidget(self.position,1)
+        l.addLayout(playback)
+        bottom=QHBoxLayout()
+        bottom.addWidget(button("‹  Previous",lambda:self.move(-1)))
+        self.caption=title("","Muted")
+        self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        bottom.addWidget(self.caption,1)
+        self.slide_button=button("Slideshow",self.toggle_slides)
+        bottom.addWidget(self.slide_button)
+        bottom.addWidget(button("Next  ›",lambda:self.move(1)))
+        l.addLayout(bottom)
+        self.resize_timer=QTimer(self)
+        self.resize_timer.setSingleShot(True)
+        self.resize_timer.timeout.connect(self.fit)
+        for key,fn in (("Left",lambda:self.move(-1)),("Right",lambda:self.move(1)),("F11",self.full)):
+            shortcut=QShortcut(QKeySequence(key),self)
+            shortcut.activated.connect(fn)
+        self.show_item()
+
+    @property
+    def current(self):
+        return self.items[self.index]
+
+    def move(self,step):
+        self.index=(self.index+step)%len(self.items)
+        self.show_item()
+
+    def show_item(self):
+        self.generation+=1
+        token=self.generation
+        x=self.current
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.name.setText(x.name)
+        self.fav.setText("♥  Favourite" if x.relative in self.gallery.favourites else "♡  Favourite")
+        self.caption.setText(f"{self.index+1:,} / {len(self.items):,}    ·    {datetime.fromtimestamp(x.modified):%d %b %Y  %H:%M}")
+        self.play.setVisible(x.video)
+        self.position.setVisible(x.video)
+        if self.pending:
+            self.pending.cancel()
+        self.image_data=None
+        self.image.clear()
+        if x.video:
+            self.stack.setCurrentWidget(self.video)
+            try:
+                if is_link(x.path):
+                    raise OSError("File is a link.")
+                self.player.setSource(QUrl.fromLocalFile(x.path))
+            except OSError as e:
+                self.caption.setText(str(e))
+            return
+        self.stack.setCurrentWidget(self.image)
+        self.image.setText("Loading…")
+        def done(im):
+            if token!=self.generation:
+                return
+            if im.isNull():
+                self.image.setText("Preview unavailable · open the original file")
+                return
+            self.image_data=im
+            self.fit()
+        self.pending=self.tasks.submit(lambda:decode_image(x.path,2400,1800),done)
+
+    def fit(self):
+        if self.image_data is not None:
+            p=QPixmap.fromImage(self.image_data)
+            self.image.setPixmap(p.scaled(self.stack.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"resize_timer"):
+            self.resize_timer.start(100)
+
+    def star(self):
+        try:
+            self.gallery.toggle_favourite(self.current)
+            self.fav.setText("♥  Favourite" if self.current.relative in self.gallery.favourites else "♡  Favourite")
+        except OSError as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+
+    def details(self):
+        x=self.current
+        QMessageBox.information(self,"Details",f"{x.relative}\n{x.size:,} bytes\n{datetime.fromtimestamp(x.modified):%Y-%m-%d %H:%M}")
+
+    def play_pause(self):
+        if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def toggle_slides(self):
+        if self.slides.isActive():
+            self.slides.stop()
+            self.slide_button.setText("Slideshow")
+        else:
+            self.slides.start()
+            self.slide_button.setText("Stop slideshow")
+
+    def full(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def done(self,result):
+        self.generation+=1
+        self.slides.stop()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.tasks.close()
+        super().done(result)
+
+class Gallery(QWidget):
+    counts_changed=Signal(dict)
+    PAGE=96
+    def __init__(self,cli,parent=None):
+        super().__init__(parent)
+        self.cli=cli
+        self.items,self.visible=[],[]
+        self.section="Pictures"
+        self.album=""
+        self.page=0
+        self.pages=1
+        self.source=""
+        self.fav_file=""
+        self.favourites=set()
+        self.active=False
+        self.scan=None
+        self.scan_tasks=Tasks(self,1)
+        self.decode_tasks=Tasks(self,3)
+        self.cache=OrderedDict()
+        self.generation=0
+        self.tile_jobs=[]
+        self.layout=QVBoxLayout(self)
+        self.layout.setContentsMargins(0,0,0,0)
+        top=QHBoxLayout()
+        self.back=button("‹  Albums",self.back_to_albums)
+        self.back.hide()
+        top.addWidget(self.back)
+        self.heading=title("Pictures")
+        top.addWidget(self.heading,1)
+        self.search=QLineEdit()
+        self.search.setPlaceholderText("Search photos or albums")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(200)
+        top.addWidget(self.search)
+        top.addWidget(button("↻ Refresh",self.refresh))
+        self.layout.addLayout(top)
+        tools=QHBoxLayout()
+        self.info=title("No photos loaded","Muted")
+        tools.addWidget(self.info,1)
+        self.sort=QComboBox()
+        self.sort.addItems(["Newest first","Oldest first","Name A-Z","Largest files"])
+        tools.addWidget(self.sort)
+        self.group=QComboBox()
+        self.group.addItems(["Day","Month","Year","None"])
+        self.group.setCurrentText("Day")
+        tools.addWidget(self.group)
+        tools.addWidget(title("▪","Muted"))
+        self.slider=QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(92,260)
+        self.slider.setValue(162)
+        self.slider.setFixedWidth(125)
+        self.slider.setToolTip("Picture size")
+        tools.addWidget(self.slider)
+        tools.addWidget(title("■","Muted"))
+        self.layout.addLayout(tools)
+        self.scroll=QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.viewport().installEventFilter(self)
+        self.content=QWidget()
+        self.grid=QGridLayout(self.content)
+        self.grid.setContentsMargins(0,8,0,0)
+        self.grid.setSpacing(5)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop|Qt.AlignmentFlag.AlignLeft)
+        self.scroll.setWidget(self.content)
+        self.layout.addWidget(self.scroll,1)
+        bottom=QHBoxLayout()
+        self.prev=button("‹",lambda:self.change_page(-1))
+        self.next=button("›",lambda:self.change_page(1))
+        self.page_label=title("","Muted")
+        bottom.addStretch()
+        bottom.addWidget(self.prev)
+        bottom.addWidget(self.page_label)
+        bottom.addWidget(self.next)
+        self.layout.addLayout(bottom)
+        self.status=title("Select your synchronized photo folder in Settings.","Muted")
+        self.layout.addWidget(self.status)
+        self.debounce=QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(self.render)
+        self.search.textChanged.connect(lambda _:self.schedule(True))
+        self.slider.valueChanged.connect(lambda _:self.schedule())
+        self.sort.currentTextChanged.connect(lambda _:self.schedule(True))
+        self.group.currentTextChanged.connect(lambda _:self.schedule(True))
+        self.timer=QTimer(self)
+        self.timer.setInterval(30000)
+        self.timer.timeout.connect(lambda:self.refresh() if self.active else None)
+        self.timer.start()
+        self.render()
+
+    def eventFilter(self,obj,event):
+        if obj is self.scroll.viewport() and event.type()==QEvent.Type.Resize and hasattr(self,"debounce"):
+            self.schedule()
+        return super().eventFilter(obj,event)
+
+    def schedule(self,reset=False):
+        if reset:
+            self.page=0
+            self.scroll.verticalScrollBar().setValue(0)
+        self.debounce.start(160)
+
+    def set_active(self,on):
+        self.active=on
+        if on:
+            self.refresh()
+
+    def navigate(self,section):
+        self.section,self.album=section,""
+        self.page=0
+        self.scroll.verticalScrollBar().setValue(0)
+        self.render()
+
+    def back_to_albums(self):
+        self.navigate("Albums")
+
+    def refresh(self):
+        if self.scan is not None:
+            return
+        try:
+            if not os.path.isfile(self.cli.CONFIG):
+                self.status.setText("Save your sync settings first.")
+                return
+            path=os.path.abspath(self.cli.load_config()["local_folder"])
+            fav=os.path.join(self.cli.APP_DIR,"gallery-favourites.json")
+            if path!=self.source or fav!=self.fav_file:
+                self.source,self.fav_file=path,fav
+                self.items,self.favourites=[],set()
+                self.cache.clear()
+                self.album=""
+                self.page=0
+                try:
+                    with open(fav,encoding="utf-8") as f:
+                        self.favourites=set(json.load(f))
+                except (OSError,ValueError,TypeError):
+                    pass
+                self.render()
+            self.status.setText("Refreshing synchronized files…")
+            self.scan=self.scan_tasks.submit(lambda:scan_library(path),self.loaded,self.failed)
+        except Exception as e:
+            self.failed(str(e))
+
+    def loaded(self,items):
+        self.scan=None
+        if set(items)!=set(self.items):
+            self.items=items
+            self.render()
+        self.emit_counts()
+        self.status.setText("Local synchronized library · dates by file modification · favourites on this PC")
+
+    def failed(self,error):
+        self.scan=None
+        self.items=[]
+        self.render()
+        self.status.setText("Gallery unavailable: "+error)
+        self.emit_counts()
+
+    def emit_counts(self):
+        self.counts_changed.emit({"Pictures":len(self.items),"Videos":sum(x.video for x in self.items),
+            "Favourites":sum(x.relative in self.favourites for x in self.items),
+            "Recent":len(select_media(self.items,"Recent")),"Albums":len(albums(self.items)),
+            "Screenshots":sum("screenshot" in x.relative.casefold() for x in self.items)})
+
+    def render(self):
+        self.generation+=1
+        token=self.generation
+        for f in self.tile_jobs:
+            f.cancel()
+        self.tile_jobs=[]
+        oldpos=self.scroll.verticalScrollBar().value()
+        while self.grid.count():
+            item=self.grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.heading.setText(self.album or self.section)
+        self.back.setVisible(bool(self.album))
+        section="Pictures" if self.section in ("Albums","Screenshots") else self.section
+        self.visible=select_media(self.items,section,self.search.text(),self.album,self.favourites,self.sort.currentText())
+        if self.section=="Screenshots":
+            self.visible=[x for x in self.visible if "screenshot" in x.relative.casefold()]
+        is_albums=self.section=="Albums" and not self.album
+        cards=[(g[0],name,len(g)) for name,g in albums(self.visible)] if is_albums else [(x,i,None) for i,x in enumerate(self.visible)]
+        self.pages=max(1,(len(cards)+self.PAGE-1)//self.PAGE)
+        self.page=min(self.page,self.pages-1)
+        self.page_label.setText(f"{self.page+1} / {self.pages}")
+        self.prev.setEnabled(self.page>0)
+        self.next.setEnabled(self.page+1<self.pages)
+        self.info.setText(f"{len(cards):,} {'albums' if is_albums else 'items'}")
+        width=max(200,self.scroll.viewport().width())
+        side=self.slider.value()
+        cols=max(1,(width-6)//(side+6))
+        side=max(72,min(270,(width-6)//cols-6))
+        row,col,last=0,0,None
+        group=self.group.currentText() if not is_albums and self.sort.currentText() in ("Newest first","Oldest first") else "None"
+        current=cards[self.page*self.PAGE:(self.page+1)*self.PAGE]
+        for item,target,count in current:
+            heading=date_group(item,group)
+            if heading and heading!=last:
+                if col:
+                    row+=1
+                    col=0
+                h=title(heading,"Heading")
+                h.setContentsMargins(5,12,0,6)
+                self.grid.addWidget(h,row,0,1,cols)
+                row+=1
+                last=heading
+            tile=QWidget()
+            tl=QVBoxLayout(tile)
+            tl.setContentsMargins(0,0,0,0)
+            tl.setSpacing(3)
+            b=QPushButton("▶ Video" if item.video else item.name.rpartition(".")[2].upper())
+            b.setObjectName("Tile")
+            b.setFixedSize(side,side)
+            b.setIconSize(QSize(side-3,side-3))
+            b.setToolTip(item.relative)
+            b.clicked.connect(lambda checked=False,t=target:self.open_card(t))
+            tl.addWidget(b)
+            caption=(target.rsplit("/",1)[-1]+f" · {count:,}" if is_albums else
+                     ("♥  " if item.relative in self.favourites else "")+item.name)
+            label=title(caption[:max(12,side//7)],"Muted")
+            label.setToolTip(item.relative)
+            label.setFixedWidth(side)
+            tl.addWidget(label)
+            self.grid.addWidget(tile,row,col)
+            if not item.video:
+                key=(item.path,item.stamp,item.size,side)
+                if key in self.cache:
+                    pix=self.cache[key]
+                    self.cache.move_to_end(key)
+                    if not pix.isNull():
+                        b.setText("")
+                        b.setIcon(QIcon(pix))
+                else:
+                    def done(im,key=key,b=b,token=token):
+                        if token!=self.generation:
+                            return
+                        pix=QPixmap.fromImage(im)
+                        self.cache[key]=pix
+                        while len(self.cache)>320:
+                            self.cache.popitem(last=False)
+                        if not pix.isNull():
+                            b.setText("")
+                            b.setIcon(QIcon(pix))
+                    self.tile_jobs.append(self.decode_tasks.submit(lambda x=item,s=side:decode_image(x.path,s-3,s-3,True),done))
+            col+=1
+            if col==cols:
+                row+=1
+                col=0
+        if not current:
+            self.grid.addWidget(title("No matching synchronized photos or videos.","Muted"),0,0)
+        self.scroll.verticalScrollBar().setValue(oldpos)
+
+    def open_card(self,target):
+        if isinstance(target,str):
+            self.album=target
+            self.page=0
+            self.scroll.verticalScrollBar().setValue(0)
+            self.render()
+        else:
+            v=Viewer(self,list(self.visible),target)
+            v.exec()
+            v.deleteLater()
+
+    def change_page(self,n):
+        self.page=max(0,min(self.pages-1,self.page+n))
+        self.scroll.verticalScrollBar().setValue(0)
+        self.render()
+
+    def toggle_favourite(self,item):
+        new=set(self.favourites)
+        if item.relative in new:
+            new.remove(item.relative)
+        else:
+            new.add(item.relative)
+        self.cli.atomic_json(self.fav_file,sorted(new))
+        self.favourites=new
+        self.render()
+        self.emit_counts()
+
+    def close_tasks(self):
+        self.generation+=1
+        self.timer.stop()
+        self.scan_tasks.close()
+        self.decode_tasks.close()

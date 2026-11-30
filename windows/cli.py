@@ -625,7 +625,7 @@ def cmd_status(args):
 
 def main():
     if sys.platform == "win32" and len(sys.argv) == 1:
-        from photosync.desktop import launch
+        from photosync.qt_desktop import launch
         launch(sys.modules[__name__])
         return
     if DATA_LOCATION_ERROR:

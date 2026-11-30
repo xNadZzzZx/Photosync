@@ -175,11 +175,13 @@ CLI commands remain available from an existing terminal: `PhotoSync.exe sync`, `
 
 > Don't choose a PC folder inside another sync application's folder. Two sync engines acting on the same files can conflict.
 
-### Windows gallery
+### Windows gallery and FoneSync browser
 
-The Gallery tab opens your existing local synchronized photo library. Pictures, Videos, Favourites, Recent and Albums are available with filename/album search, sorting, date grouping and adjustable tile sizes. Open a photo for a larger preview, previous/next controls, slideshow, details or Open file. Videos open in your Windows player. The catalogue refreshes automatically while the gallery is open. Dates currently use modification times; favourites are local to this PC. Files in Locked, PhotoSync-Locked, hidden or .nomedia folders are excluded from gallery browsing (this is not encryption or filesystem access control).
+The Windows desktop now uses Qt with the Android PhotoSync palette, docked rounded navigation, dark/light themes and gallery controls. Pictures, Videos, Favourites, Recent, Albums and Screenshots open the same locally synchronized photo library. Search by file or album name, choose a date group, adjust thumbnail sizes, or open the viewer for full-screen photos, slideshow, details and video playback on supported Windows codecs. Favourites stay local to this PC; dates currently use file modification times. Unsupported formats can be opened with their normal Windows application.
 
-Windows is another device in the same shared library, not a new NAS album. The photo storage path may already contain photos; the separate application data directory holds only the database, settings and logs. Existing sync history is protected against changing the library root.
+Open **FoneSync** in the sidebar for a detailed file list: name, date, type, size and folder. Filter by file type, folder, date or filename, sort by clicking column headers, and select an item for a read-only preview. PDF, images, text, CSV, basic DOCX/PPTX text and XLSX sheet-name previews are supported; other formats open externally. The browser does not index document contents or perform OCR. Neither browser modifies the shared files or sync history.
+
+Windows is another device in the same shared library, not a new NAS album. The local photo and document folders may already contain files. The separate application-data folder holds only settings, logs and databases. On first setup, choosing a nonempty data parent offers a dedicated empty PhotoSyncData subfolder. Existing synchronization history stays in its current location. Before upgrades, pause background sync and close the application.
 
 ## Step 5 – Android (Samsung)
 
