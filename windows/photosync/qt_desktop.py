@@ -2,7 +2,7 @@
 import os
 from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
-    QHBoxLayout,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
+    QHBoxLayout,QInputDialog,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
     QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget)
 from .qt_common import Tasks,stylesheet,title,button
 from .qt_gallery import Gallery,SECTIONS
@@ -155,6 +155,7 @@ class Window(QMainWindow):
         cl.addWidget(self.bg)
         row=QHBoxLayout()
         for label,fn,role in (("Preview",lambda:self.run_sync(True),""),("Sync now",lambda:self.run_sync(False),"Primary"),
+                              ("Review large deletes",lambda:self.run_sync(True,review=True),""),
                               ("Start background",self.start_background,""),("Pause background",self.pause_background,"")):
             b=button(label,fn,role)
             self.actions.append(b)
@@ -239,22 +240,48 @@ class Window(QMainWindow):
             raise ValueError("Enable at least one sync target.")
         return c
 
-    def run_sync(self,preview):
+    def run_sync(self,preview,review=False,approved_plan=None):
         def task():
             c=self.saved_config()
             if self.cli.background_pid():
                 raise ValueError("Pause background sync and wait for it to stop before a manual sync.")
-            lines=[]
-            self.cli.sync_once(c,dry_run=preview,preview_log=lines.append)
-            return lines
-        def done(lines):
+            lines, pending=[], {}
+            self.cli.sync_once(c,dry_run=preview,preview_log=lines.append,
+                               approved_plan=approved_plan,approval_requests=pending)
+            return lines,pending
+        def done(result):
+            lines,pending=result
             self.refresh_log()
             if preview:
                 self.log_view.appendPlainText("\nPREVIEW\n"+("\n".join(lines) if lines else "No preview results. Check the activity log for errors."))
             self.status.setText("Preview complete · review activity" if preview else "Sync pass complete · check activity for errors")
             self.gallery.refresh()
             self.files.refresh()
+            if review:
+                self.review_deletions(pending)
         self.work("Preparing preview…" if preview else "Synchronizing…",task,done)
+
+    def review_deletions(self,pending):
+        if not pending:
+            QMessageBox.information(self,"Large deletions","No large deletion plan was found. Check Preview and the activity log.")
+            return
+        names=list(pending)
+        labels=[pending[name][0]+" ["+name+"]" for name in names]
+        selected,ok=QInputDialog.getItem(self,"Choose deletion target","Approve one target:",labels,0,False)
+        if not ok:
+            return
+        name=names[labels.index(selected)]
+        label,token,summary,paths=pending[name]
+        box=QMessageBox(self)
+        box.setWindowTitle("Approve this deletion plan?")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(label+"\n"+summary)
+        box.setInformativeText("Only approve intentional deletions. The exact plan will be checked again before syncing.")
+        box.setDetailedText("\n".join(paths))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec()==QMessageBox.StandardButton.Yes:
+            self.run_sync(False,approved_plan=(name,token))
 
     def start_background(self):
         auto=self.autostart.isChecked()

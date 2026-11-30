@@ -184,6 +184,12 @@ public class DriveClient implements Sync.Remote {
                 parseTime(f.optString("modifiedTime", "")), f.optString("id"), md5);
     }
 
+    /** Resolved destination ID is stable across token refreshes and distinguishes Drive folders. */
+    public String approvalRootId() throws IOException {
+        if ("root".equals(rootId)) return json("GET", API + "/files/root?fields=id", null).optString("id", "");
+        return rootId == null ? "" : rootId;
+    }
+
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {

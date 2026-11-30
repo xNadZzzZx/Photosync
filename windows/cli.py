@@ -50,7 +50,8 @@ def _console():
         print()
     return own
 sys.path.insert(0, HERE)
-from photosync.engine import plan, execute, check_safety, skip_deleted, MassDeleteError  # noqa: E402
+from photosync.engine import (plan, execute, check_safety, skip_deleted, MassDeleteError,
+                              deletion_count, deletion_summary, deletion_token, is_deletion)  # noqa: E402
 from photosync.state import State  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
@@ -407,7 +408,22 @@ def targets(cfg, db):
     return out
 
 
-def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
+def deletion_scope(cfg, name, remote):
+    files = name.endswith("files")
+    fields = [name, os.path.normcase(os.path.abspath(cfg["files_local_folder" if files else "local_folder"]))]
+    if name.startswith("nas"):
+        fields.extend(cfg.get(k, "") for k in ("nas_quickconnect_id", "nas_lan_url", "nas_user",
+                                                "files_nas_folder" if files else "nas_folder"))
+    elif name.startswith("proton"):
+        fields.extend(cfg.get(k, "") for k in ("proton_cli", "files_proton_folder" if files else "proton_folder"))
+    else:
+        fields.extend((cfg.get("files_drive_folder" if files else "drive_folder", ""),
+                       getattr(remote, "root_id", "")))
+    return fields
+
+
+def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
+              approved_plan=None, approval_requests=None):
     with Lock() as lk:
         if lk is None:
             log.info("Another sync is already running; skipping.")
@@ -437,13 +453,29 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                         # photos deleted elsewhere: to this PC's Recycle bin, not uploaded again
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
+                    token = deletion_token(actions, L, R, deletion_scope(cfg, name, remote))
+                    summary = deletion_summary(actions, len(S))
+                    problem = None
+                    try:
+                        check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
+                    except MassDeleteError as e:
+                        problem = e
+                    approved = approved_plan is not None and tuple(approved_plan) == (name, token)
+                    if approved_plan and approved_plan[0] == name and not approved and deletion_count(actions):
+                        problem = MassDeleteError("Deletion plan changed; review and approve it again.")
                     if dry_run:
                         preview_log(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
                         for a in work:
                             preview_log(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
+                        preview_log(summary)
+                        if problem:
+                            preview_log(f"Approval required. After reviewing: photosync sync --approve-delete-plan {name} {token}")
+                            if approval_requests is not None:
+                                samples = [f"{a.kind}: {a.path}" for a in work if is_deletion(a)]
+                                approval_requests[name] = (label, token, summary, samples)
                         continue
-                    if not allow_mass_delete:
-                        check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
+                    if problem and not approved and not allow_mass_delete:
+                        raise problem
                     counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
                                      time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"))
                     if work:
@@ -466,7 +498,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
 
 def cmd_sync(args):
     try:
-        sync_once(load_config(), args.dry_run, args.allow_mass_delete)
+        sync_once(load_config(), args.dry_run, args.allow_mass_delete,
+                  approved_plan=getattr(args, "approve_delete_plan", None))
     except MassDeleteError as e:
         log.warning(str(e))
         sys.exit(2)
@@ -644,7 +677,11 @@ def main():
     sub.add_parser("setup", help="choose folders and sign in").set_defaults(fn=cmd_setup)
     s = sub.add_parser("sync")
     s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--allow-mass-delete", action="store_true")
+    approvals = s.add_mutually_exclusive_group()
+    approvals.add_argument("--allow-mass-delete", action="store_true",
+                           help="legacy broad override for this manual run; prefer --approve-delete-plan")
+    approvals.add_argument("--approve-delete-plan", nargs=2, metavar=("TARGET", "TOKEN"),
+                           help="approve only the exact target and token printed by Preview")
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("run").set_defaults(fn=cmd_run)
     sub.add_parser("status").set_defaults(fn=cmd_status)

@@ -2,6 +2,9 @@ package dev.photosync.app.core;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /**
@@ -201,11 +204,62 @@ public final class Sync {
 
     public static void checkSafety(List<Action> actions, int tracked, int maxDeletes, double maxRatio)
             throws MassDeleteException {
-        int dels = 0;
-        for (Action a : actions) if (a.kind.equals("delete_local") || a.kind.equals("delete_remote")) dels++;
-        if (dels > 0 && dels > maxDeletes && dels > tracked * maxRatio)
-            throw new MassDeleteException("Sync stopped: it would delete " + dels + " of " + tracked
-                    + " files. Tap \"Allow deletes once\" if that is intended.");
+        int dels = deletionCount(actions);
+        // Absolute and relative limits are independent. Allow a single normal delete
+        // in a tiny library unless an administrator explicitly sets maxDeletes to zero.
+        if (dels > 0 && (dels > maxDeletes || (dels >= 2 && dels > Math.max(tracked, 1) * maxRatio)))
+            throw new MassDeleteException("Sync stopped: " + deletionSummary(actions, tracked)
+                    + ". Review and approve the paused deletion plan in Sync settings.");
+    }
+
+    public static boolean isDeletion(Action a) {
+        return a.kind.equals("delete_local") || a.kind.equals("delete_remote");
+    }
+
+    public static int deletionCount(List<Action> actions) {
+        int n = 0;
+        for (Action a : actions) if (isDeletion(a)) n++;
+        return n;
+    }
+
+    public static String deletionSummary(List<Action> actions, int tracked) {
+        int local = 0, remote = 0;
+        for (Action a : actions) {
+            if (a.kind.equals("delete_local")) local++;
+            if (a.kind.equals("delete_remote")) remote++;
+        }
+        return (local + remote) + " planned deletions (" + local + " on this device, "
+                + remote + " on the remote; " + tracked + " previously tracked)";
+    }
+
+    private static void tokenField(MessageDigest md, String s) {
+        byte[] bytes = Objects.toString(s, "").getBytes(StandardCharsets.UTF_8);
+        md.update((byte)(bytes.length >>> 24)); md.update((byte)(bytes.length >>> 16));
+        md.update((byte)(bytes.length >>> 8)); md.update((byte)bytes.length);
+        md.update(bytes);
+    }
+
+    /** Approval is for the same target, paths, direction and snapshot of each victim only.
+     *  Action order is irrelevant; a new/changed victim requires a new approval. */
+    public static String deletionToken(List<Action> actions, Map<String, Entry> local,
+                                       Map<String, Entry> remote, String scope) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            tokenField(md, scope);
+            List<Action> sorted = new ArrayList<>();
+            for (Action a : actions) if (isDeletion(a)) sorted.add(a);
+            sorted.sort(Comparator.comparing((Action a) -> a.kind).thenComparing(a -> a.path));
+            for (Action a : sorted) {
+                tokenField(md, a.kind); tokenField(md, a.path);
+                Entry e = (a.kind.equals("delete_local") ? local : remote).get(a.path);
+                if (e == null) throw new IllegalArgumentException("Missing deletion victim: " + a.path);
+                tokenField(md, e.hash); tokenField(md, e.md5); tokenField(md, e.id);
+                tokenField(md, Long.toString(e.size)); tokenField(md, Long.toString(e.mtimeMs));
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
     /** Told before each action starts (for "uploading 3 of 40"). */

@@ -30,6 +30,50 @@ public class SyncWorker extends Worker {
     static final String PERIODIC = "photosync-periodic", NOW = "photosync-now", AUTO = "photosync-auto",
             WATCH = "photosync-watch", KEY_DRY = "dry_run";
     static final String CHANNEL = "sync";
+    static final String KEY_DELETE_TARGET = "delete_target", KEY_DELETE_TOKEN = "delete_token",
+            KEY_DELETE_TIME = "delete_approved_at";
+    static final String[] DELETE_TARGETS = {"google", "nas", "drivefiles", "nasfiles"};
+    private static final long APPROVAL_MAX_AGE = 15 * 60_000L;
+
+    static String pendingToken(Context c, String name) {
+        return prefs(c).getString("delete_pending_token_" + name, "");
+    }
+
+    static String pendingSummary(Context c, String name) {
+        return prefs(c).getString("delete_pending_summary_" + name, "");
+    }
+
+    private static void clearPending(Context c, String name) {
+        prefs(c).edit().remove("delete_pending_token_" + name).remove("delete_pending_summary_" + name)
+                .remove("allow_mass_delete_once_" + name).apply();  // ignore legacy broad approvals
+    }
+
+    private static void rememberPending(Context c, String name, String label, String token,
+                                        List<Sync.Action> actions, int tracked) {
+        StringBuilder text = new StringBuilder(label).append("\n").append(Sync.deletionSummary(actions, tracked));
+        int shown = 0;
+        for (Sync.Action a : actions) if (Sync.isDeletion(a) && shown++ < 10)
+            text.append("\n").append(a.kind.equals("delete_local") ? "Here: " : "Remote: ").append(a.path);
+        if (shown > 10) text.append("\n… and ").append(shown - 10).append(" more");
+        prefs(c).edit().putString("delete_pending_token_" + name, token)
+                .putString("delete_pending_summary_" + name, text.toString())
+                .remove("allow_mass_delete_once_" + name).apply();
+    }
+
+    private static String targetScope(Context c, String name, Map<String, File> roots) {
+        // Snapshot non-secret settings before connecting. Changing target or local roots invalidates approval.
+        List<String> fields = new ArrayList<>();
+        fields.add(name);
+        boolean files = name.endsWith("files");
+        if (name.startsWith("nas")) {
+            fields.add(Prefs.nasQc(c)); fields.add(Prefs.nasLan(c)); fields.add(Prefs.nasUser(c));
+            fields.add(files ? Prefs.filesNasFolder(c) : Prefs.nasFolder(c));
+        } else fields.add(files ? Prefs.filesDriveFolder(c) : Prefs.driveFolder(c));
+        for (Map.Entry<String, File> r : new TreeMap<>(roots).entrySet()) {
+            fields.add(r.getKey()); fields.add(r.getValue().getAbsolutePath());
+        }
+        return new org.json.JSONArray(fields).toString();
+    }
     private static final ReentrantLock LOCK = new ReentrantLock();
 
     public SyncWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
@@ -102,11 +146,30 @@ public class SyncWorker extends Worker {
     }
 
     public static void runNow(Context c, boolean dryRun) {
+        enqueueNow(c, new Data.Builder().putBoolean(KEY_DRY, dryRun).build());
+    }
+
+    public static void approveDeletion(Context c, String target, String token) {
+        if (token.isEmpty() || !token.equals(pendingToken(c, target))) return;
+        enqueueNow(c, new Data.Builder().putBoolean(KEY_DRY, false)
+                .putString(KEY_DELETE_TARGET, target).putString(KEY_DELETE_TOKEN, token)
+                .putLong(KEY_DELETE_TIME, System.currentTimeMillis()).build());
+    }
+
+    private static void enqueueNow(Context c, Data input) {
         OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
-                .setInputData(new Data.Builder().putBoolean(KEY_DRY, dryRun).build())
+                .setInputData(input)
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build();
         WorkManager.getInstance(c).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, r);
+    }
+
+    private boolean approved(Context c, String name, String token) {
+        long age = System.currentTimeMillis() - getInputData().getLong(KEY_DELETE_TIME, 0);
+        return age >= 0 && age <= APPROVAL_MAX_AGE
+                && name.equals(getInputData().getString(KEY_DELETE_TARGET))
+                && token.equals(getInputData().getString(KEY_DELETE_TOKEN))
+                && token.equals(pendingToken(c, name));
     }
 
     public static void log(Context c, String line) {
@@ -137,7 +200,7 @@ public class SyncWorker extends Worker {
             for (Iterator<Map.Entry<String, File>> it = roots.entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<String, File> r = it.next();
                 boolean standard = r.getKey().equals("DCIM") || r.getKey().equals("Pictures");
-                if (standard) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
+                if (standard && !dry) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
                 if (!r.getValue().isDirectory()) {
                     // e.g. SD card taken out: skip it, so its photos are left alone everywhere (never "deleted")
                     log(c, "Skipping " + r.getKey() + ": folder not found (" + r.getValue() + ")");
@@ -164,7 +227,7 @@ public class SyncWorker extends Worker {
             boolean viaNas = !Prefs.nasUser(c).isEmpty() && prefs(c).getBoolean("files_nas", true);
             boolean viaDrive = Prefs.filesDriveOn(c) && prefs(c).getBoolean("signed_in", false);
             if (Prefs.filesOn(c) && (viaNas || viaDrive)) {             // FoneSync: documents etc.
-                if (viaNas && prefs(c).getBoolean("files_all", true)) addNasFolders(c);   // same folders on every device
+                if (!dry && viaNas && prefs(c).getBoolean("files_all", true)) addNasFolders(c);   // same folders on every device
                 LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
                 for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, File> r = it.next();
@@ -174,7 +237,9 @@ public class SyncWorker extends Worker {
                     anyTarget = true;
                     if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
                     if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
-                    purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
+                    if (!dry && (!viaNas || okRemotes.containsKey("nasfiles"))
+                            && (!viaDrive || okRemotes.containsKey("drivefiles")))
+                        purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
                 }
             }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
@@ -192,6 +257,7 @@ public class SyncWorker extends Worker {
         boolean files = name.endsWith("files");                  // FoneSync: any folders, any files (nasfiles, drivefiles)
         SqliteState state = files ? new SqliteState(c, name, "fonesync.db") : new SqliteState(c, name);
         NasClient nas = null;
+        String scope = targetScope(c, name, roots);
         try {
             LocalFolder real = new LocalFolder(roots, files ? Prefs.filesTrash() : Prefs.trash(), state, fs -> scanMedia(c, fs));
             Offload.Local local = new Offload.Local(real, Offload.get(c), !files);
@@ -219,24 +285,38 @@ public class SyncWorker extends Worker {
                 if ((a.kind.equals("upload") || a.kind.equals("conflict")) && local.isCloud(a.path)) continue;
                 actions.add(a);
             }
-            List<Sync.Action> work = new ArrayList<>();
-            for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
-            if (dry) {
-                log(c, label + " preview: " + L.size() + " on phone, " + R.size() + " there, " + work.size() + " changes");
-                for (Sync.Action a : work) log(c, "  " + label + " would " + a);
-                return label + ": " + work.size() + " changes (see log)";
-            }
-            if (nas != null) {                          // photos deleted elsewhere: to this device's Recycle bin, not up again
+            if (nas != null) {                          // include tombstone-based deletes in the preview and guard
                 boolean fresh = false;
                 for (Sync.Action a : actions) if (a.kind.equals("upload") && !S.containsKey(a.path)) { fresh = true; break; }
                 if (fresh) actions = Sync.skipDeleted(actions, L, R, S, nas.deletedMd5s());
             }
+            if (Sync.deletionCount(actions) > 0 && remote instanceof DriveClient) scope += ((DriveClient) remote).approvalRootId();
+            List<Sync.Action> work = new ArrayList<>();
+            for (Sync.Action a : actions) if (!a.kind.equals("record") && !a.kind.equals("forget")) work.add(a);
+            String token = Sync.deletionToken(actions, L, R, scope);
+            Sync.MassDeleteException blocked = null;
+            try { Sync.checkSafety(actions, Math.max(S.size(), 1), 20, 0.25); }
+            catch (Sync.MassDeleteException e) { blocked = e; }
+            boolean allow = !dry && approved(c, name, token);
+            // Recompute after the review. Even a smaller but different batch must not inherit approval.
+            boolean changedApproval = !dry && name.equals(getInputData().getString(KEY_DELETE_TARGET))
+                    && !allow && Sync.deletionCount(actions) > 0;
+            if (changedApproval) blocked = new Sync.MassDeleteException("Deletion plan changed or approval expired. Review it again.");
+            if (blocked != null && !allow) rememberPending(c, name, label, token, actions, S.size());
+            else clearPending(c, name);
+            if (dry) {
+                log(c, label + " preview: " + L.size() + " on phone, " + R.size() + " there, " + work.size() + " changes");
+                for (Sync.Action a : work) log(c, "  " + label + " would " + a);
+                String summary = Sync.deletionSummary(actions, S.size());
+                log(c, label + ": " + summary + (blocked != null ? " — approval required" : ""));
+                return label + ": " + work.size() + " changes; " + summary
+                        + (blocked != null ? " — approval required" : "") + " (see log)";
+            }
+            if (blocked != null && !allow) throw blocked;
+            // Do not change any online-only records before the delete guard has passed.
             int online = straightToCloud(c, label, actions, local, remote, nas, R, state, name);
             work.clear();
             for (Sync.Action x : actions) if (!x.kind.equals("record") && !x.kind.equals("forget")) work.add(x);
-            boolean allow = prefs(c).getBoolean("allow_mass_delete_once_" + name, false);
-            if (!allow) Sync.checkSafety(actions, Math.max(S.size(), 1), 20, 0.25);
-            prefs(c).edit().putBoolean("allow_mass_delete_once_" + name, false).apply();
             String device = Build.MODEL.replace(' ', '-');
             String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new Date());
             long total = 0;

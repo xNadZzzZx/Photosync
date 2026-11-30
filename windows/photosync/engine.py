@@ -17,6 +17,8 @@ The same rules are implemented in the Android app (SyncPlanner.java).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import posixpath
 from dataclasses import dataclass, field
@@ -171,11 +173,35 @@ class MassDeleteError(Exception):
 
 def check_safety(actions: list[Action], tracked: int, max_deletes: int,
                  max_ratio: float) -> None:
-    dels = sum(a.kind in ("delete_local", "delete_remote") for a in actions)
-    if dels and dels > max_deletes and dels > tracked * max_ratio:
-        raise MassDeleteError(
-            f"Sync stopped: it would delete {dels} of {tracked} files. "
-            "If that is intended, run once with --allow-mass-delete.")
+    dels = deletion_count(actions)
+    if dels and (dels > max_deletes or (dels >= 2 and dels > max(tracked, 1) * max_ratio)):
+        raise MassDeleteError("Sync stopped: " + deletion_summary(actions, tracked)
+                             + ". Review the plan before allowing these deletions.")
+
+
+def is_deletion(action):
+    return action.kind in ("delete_local", "delete_remote")
+
+
+def deletion_count(actions):
+    return sum(is_deletion(a) for a in actions)
+
+
+def deletion_summary(actions, tracked):
+    local = sum(a.kind == "delete_local" for a in actions)
+    remote = sum(a.kind == "delete_remote" for a in actions)
+    return (f"{local + remote} planned deletions ({local} on this device, "
+            f"{remote} on the remote; {tracked} previously tracked)")
+
+
+def deletion_token(actions, local, remote, scope):
+    """Fingerprint exactly the destructive part of the plan, not unrelated uploads."""
+    rows = []
+    for a in sorted((a for a in actions if is_deletion(a)), key=lambda a: (a.kind, a.path)):
+        e = (local if a.kind == "delete_local" else remote)[a.path]
+        rows.append((a.kind, a.path, e.hash, e.md5, e.id, e.size, e.mtime))
+    return hashlib.sha256(json.dumps([scope, rows], ensure_ascii=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def execute(actions: list[Action], local, remote, state, device: str,
