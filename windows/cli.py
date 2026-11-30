@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 
 FROZEN = getattr(sys, "frozen", False)          # running as PhotoSync-x.y.z.exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
@@ -34,7 +35,7 @@ def _console():
     its own window when double-clicked."""
     if not (FROZEN and sys.platform == "win32" and sys.stdout is None):
         return False
-    if len(sys.argv) > 1 and sys.argv[1] == "run":
+    if len(sys.argv) > 1 and sys.argv[1] in ("run", "prepare-upgrade", "prepare-uninstall"):
         return False
     import ctypes
     k = ctypes.windll.kernel32
@@ -58,8 +59,70 @@ from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
 from photosync import secret  # noqa: E402
 from photosync.version import VERSION  # noqa: E402
 
-APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
+DEFAULT_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
+LOCATION_FILE = os.path.join(DEFAULT_APP_DIR, "data-location.json")
+
+
+def resolve_data_dir():
+    if not os.path.isfile(LOCATION_FILE):
+        return DEFAULT_APP_DIR
+    with open(LOCATION_FILE, encoding="utf-8") as f:
+        path = json.load(f)["path"]
+    if not os.path.isabs(path) or not os.path.isdir(path):
+        raise OSError("PhotoSync data folder is unavailable. Reconnect the drive: " + str(path))
+    return path
+
+
+DATA_LOCATION_ERROR = None
+try:
+    APP_DIR = resolve_data_dir()
+except (OSError, ValueError, KeyError, TypeError) as e:
+    DATA_LOCATION_ERROR = str(e)
+    APP_DIR = DEFAULT_APP_DIR  # only for diagnostics; main refuses to sync
 CONFIG = os.path.join(APP_DIR, "config.json")
+
+
+def atomic_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".photosync-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def can_choose_data_dir():
+    if DATA_LOCATION_ERROR or os.path.exists(LOCATION_FILE):
+        return False
+    # Never silently switch away from existing state or sign-in information.
+    reserved = ("config.json", "state-sha256.db", "state-fonesync.db", "token.json",
+                "client_secret.json", "background.pid", "sync.lock", "trash", "trash-fonesync")
+    return not any(os.path.lexists(os.path.join(DEFAULT_APP_DIR, name)) for name in reserved)
+
+
+def choose_data_dir(path):
+    global APP_DIR, CONFIG, SECRET, PID_FILE, STOP_FILE, INSTALLED_EXE
+    if not can_choose_data_dir():
+        raise ValueError("Existing PhotoSync data must be preserved; changing its location requires migration.")
+    if not os.path.isabs(path):
+        raise ValueError("Select an absolute data folder path.")
+    path = os.path.realpath(path)
+    if os.path.normcase(path) != os.path.normcase(os.path.realpath(DEFAULT_APP_DIR)):
+        os.makedirs(path, exist_ok=True)
+        if os.listdir(path):
+            raise ValueError("Select a new or empty folder for PhotoSync data.")
+        atomic_json(LOCATION_FILE, {"path": path})
+    APP_DIR = path
+    CONFIG = os.path.join(path, "config.json")
+    SECRET = os.path.join(path, "client_secret.json")
+    PID_FILE = os.path.join(path, "background.pid")
+    STOP_FILE = os.path.join(path, "stop.request")
+    INSTALLED_EXE = os.path.join(path, "bin", "PhotoSync.exe")
 DEFAULTS = {
     "local_folder": os.path.join(os.path.expanduser("~"), "Pictures", "PhotoSync"),
     "google_enabled": True,
@@ -101,8 +164,7 @@ def load_config():
 
 def save_config(cfg):
     os.makedirs(APP_DIR, exist_ok=True)
-    with open(CONFIG, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+    atomic_json(CONFIG, cfg)
 
 
 def setup_logging(console=True):
@@ -345,7 +407,7 @@ def targets(cfg, db):
     return out
 
 
-def sync_once(cfg, dry_run=False, allow_mass_delete=False):
+def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
     with Lock() as lk:
         if lk is None:
             log.info("Another sync is already running; skipping.")
@@ -358,7 +420,6 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False):
                 files = name.endswith("files")
                 if files and dbf is None:
                     dbf = State(os.path.join(APP_DIR, "state-fonesync.db"))
-                    os.makedirs(cfg["files_local_folder"], exist_ok=True)
                 sdb = dbf if files else db
                 ts = sdb.target(name)
                 remote = None
@@ -377,9 +438,9 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False):
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
                     if dry_run:
-                        print(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
+                        preview_log(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
                         for a in work:
-                            print(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
+                            preview_log(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
                         continue
                     if not allow_mass_delete:
                         check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
@@ -412,31 +473,47 @@ def cmd_sync(args):
 
 
 def cmd_run(args):
-    cfg = load_config()
+    if background_pid() or os.path.exists(STOP_FILE):
+        return
+    if not os.path.isfile(CONFIG):
+        return
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
-    with_ = [label for label, _, _ in targets(cfg, None)]
-    log.info(f"PhotoSync running: {cfg['local_folder']} <-> {' + '.join(with_) or 'nothing'} every {cfg['interval_minutes']} min")
-    while True:
+    try:
+        while not os.path.exists(STOP_FILE):
+            cfg = load_config()
+            try:
+                sync_once(cfg)
+            except MassDeleteError as e:
+                log.warning(str(e) + " Background sync paused until you run it by hand.")
+                return
+            except Exception as e:
+                log.warning(f"Sync failed, will retry: {e}")
+            deadline = time.monotonic() + max(1, cfg["interval_minutes"]) * 60
+            while time.monotonic() < deadline and not os.path.exists(STOP_FILE):
+                time.sleep(1)
+    finally:
         try:
-            sync_once(cfg)
-        except MassDeleteError as e:
-            log.warning(str(e) + " Background sync paused until you run it by hand.")
-            return
-        except Exception as e:  # network down, laptop asleep, etc. - try again next round
-            log.warning(f"Sync failed, will retry: {e}")
-        time.sleep(cfg["interval_minutes"] * 60)
+            with open(PID_FILE) as f:
+                own = f.read().strip() == str(os.getpid())
+            if own:
+                os.remove(PID_FILE)
+        except OSError:
+            pass
+        log.info("Background sync stopped.")
 
 
 # ------------------------------------------------------------------ background
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 PID_FILE = os.path.join(APP_DIR, "background.pid")
+STOP_FILE = os.path.join(APP_DIR, "stop.request")
 INSTALLED_EXE = os.path.join(APP_DIR, "bin", "PhotoSync.exe")   # the copy that runs at login
 
 
 def background_command():
     if FROZEN:
-        return [INSTALLED_EXE, "run"]
+        exe = sys.executable if os.path.basename(sys.executable).lower() == "photosync.exe" else INSTALLED_EXE
+        return [exe, "run"]
     pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     return [pyw if os.path.exists(pyw) else sys.executable, os.path.abspath(__file__), "run"]
 
@@ -448,8 +525,12 @@ def background_pid():
     except (OSError, ValueError):
         return None
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-        return pid if str(pid) in out else None
+        import csv
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, creationflags=0x08000000).stdout
+        return pid if any(len(row) >= 2 and row[1] == str(pid)
+                          and row[0].lower() in ("photosync.exe", "python.exe", "pythonw.exe")
+                          for row in csv.reader(out.splitlines())) else None
     try:
         os.kill(pid, 0)
         return pid
@@ -466,7 +547,18 @@ def stop_background():
         os.remove(PID_FILE)
 
 
+def request_background_stop():
+    # Cooperative pause: finish the current pass before stopping.
+    os.makedirs(APP_DIR, exist_ok=True)
+    with open(STOP_FILE, "w"):
+        pass
+
+
 def start_background():
+    if background_pid():
+        return
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
     flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0  # DETACHED_PROCESS | NEW_PROCESS_GROUP
     subprocess.Popen(background_command(), creationflags=flags, close_fds=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -532,6 +624,19 @@ def cmd_status(args):
 
 
 def main():
+    if sys.platform == "win32" and len(sys.argv) == 1:
+        from photosync.desktop import launch
+        launch(sys.modules[__name__])
+        return
+    if DATA_LOCATION_ERROR:
+        raise SystemExit(DATA_LOCATION_ERROR)
+    if len(sys.argv) == 2 and sys.argv[1] in ("prepare-upgrade", "prepare-uninstall"):
+        # Called by the installer: do not kill a live sync, and never remove user data.
+        if background_pid() or os.path.exists(os.path.join(APP_DIR, "sync.lock")):
+            raise SystemExit(2)
+        if sys.argv[1] == "prepare-uninstall":
+            set_autostart(False)
+        raise SystemExit(0)
     ap = argparse.ArgumentParser(prog="photosync", description="Two-way photo sync with Google Drive (SHA-256-based)")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("install", help="set up and start background sync").set_defaults(fn=cmd_install)

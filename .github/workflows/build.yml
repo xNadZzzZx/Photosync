@@ -30,7 +30,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Built from ${{ github.sha }}.
-            Download **PhotoSync-x.y.z.exe** for the PC and **PhotoSync-x.y.z.apk** for the phone. Setup steps are in the README.
+            Download **PhotoSync-Setup-x.y.z.exe** for the PC and **PhotoSync-x.y.z.apk** for the phone. Setup steps are in the README.
       - name: Remove the previous build's files from "Latest build"
         if: github.ref_type != 'tag'
         env:
@@ -64,13 +64,30 @@ jobs:
           V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
           echo "VERSION = \"$V\"" > photosync/version.py
           pip install pyinstaller
-          pyinstaller --onefile --noconsole --name "PhotoSync-$V" cli.py
-          cp "dist/PhotoSync-$V.exe" ..
+          pyinstaller --onedir --noconsole --name PhotoSync --hidden-import photosync.desktop cli.py
+          echo "PHOTOSYNC_WINDOWS_VERSION=$V" >> "$GITHUB_ENV"
+      - name: Build Windows installer
+        shell: powershell
+        working-directory: windows
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DAppVersion=$env:PHOTOSYNC_WINDOWS_VERSION" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: PhotoSync-Windows-Setup
+          path: PhotoSync-Setup-*.exe
+          if-no-files-found: error
       - uses: softprops/action-gh-release@v2
         if: github.event_name != 'pull_request'
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: PhotoSync-*.exe
+          files: PhotoSync-Setup-*.exe
 
   nas:
     # PhotoSync NAS (Synology, Proton Drive): one .pyz file, run by DSM's own Python 3.8 - so test with 3.8

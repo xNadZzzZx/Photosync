@@ -163,36 +163,17 @@ The version number in the file name also shows in the apps (phone: bottom of the
 
 ## Step 4 – Windows
 
-1. Double-click **`PhotoSync-x.y.z.exe`**. If Windows SmartScreen warns about an unknown app, choose
-   **More info → Run anyway**. The app is yours and isn't code-signed.
-2. The first time, it installs a copy of itself into `%LOCALAPPDATA%\PhotoSync\bin`, so you can delete the downloaded file afterwards.
-   To update later, just open the newer `PhotoSync-x.y.z.exe`, which replaces the old copy.
-3. It asks, step by step:
-   - the PC folder to sync, for example `D:\Photos\PhotoSync`;
-   - **Google Drive?** If yes: the Google JSON from step 1.4 (drag it into the window) and the Drive
-     folder (keep `PhotoSync`). Then a browser opens to sign in;
-   - **Synology NAS?** If yes: QuickConnect ID, optional home address, NAS user, password (stored
-     encrypted with Windows' own protection), the NAS folder, and a 2-step code if your NAS asks for one.
+1. Download and run **PhotoSync-Setup-x.y.z.exe** from Releases. Choose the installation directory (including another drive), and optionally create a desktop shortcut. The installer is not code-signed.
+2. Open PhotoSync. In **Folders**, select the local photo folder, optional FoneSync folder, and an empty application-data folder if you are setting up a new PC. These must be separate, non-overlapping locations. Existing settings and databases remain in their original data folder.
+3. In **Synology NAS**, enable the NAS and use the same QuickConnect ID, account and remote folders as the phone and tablet. Enter the password and, if required, the 2-step code. In **Cloud accounts**, enable Google Drive or Proton only if wanted; select the Google desktop OAuth JSON or Proton executable if needed. Save settings.
+4. On **Overview**, click **Preview** and inspect the activity. Then click **Sync now**, or **Start background** with the Windows login option selected. The synchronization engine is unchanged.
+5. Before upgrades, pause background sync and close the app. To migrate from the older console edition, stop its background sync, close it, and rename the old executable in `%LOCALAPPDATA%\PhotoSync\bin` to `PhotoSync-old.exe` (do not delete settings or state). Then run the installer. The GUI will reuse the existing data. Do not run the old and new editions together.
 
-   After that you see a preview, and you answer **Y** to start background sync.
-4. From then on it runs hidden, starts at every login, and syncs every 5 minutes.
+The Windows uninstaller removes the installed application and its shortcuts, not the photo/document libraries or app data. To change the location of existing sync history or an existing library, a separate migration is needed; the GUI deliberately rejects these changes rather than interpreting an empty folder as a deletion.
 
-When PhotoSync is set up, opening it shows a menu: Sync now, Preview, Status, Settings, Start/Stop background sync.
-In a terminal you can also run commands (with the installed copy, or the downloaded exe):
+CLI commands remain available from an existing terminal: `PhotoSync.exe sync`, `PhotoSync.exe sync --dry-run`, `PhotoSync.exe status`, and `PhotoSync.exe run`.
 
-| Command | What it does |
-|---|---|
-| `photosync status` | Settings, whether background sync is running, and the last log lines |
-| `photosync sync` | Sync immediately |
-| `photosync sync --dry-run` | Show what would change, without changing anything |
-| `photosync setup` | Change folders, Google Drive or NAS settings |
-| `photosync uninstall` | Stop background sync and remove it from startup (photos untouched) |
-| `photosync install` | Turn background sync back on |
-
-The log and settings are in `%LOCALAPPDATA%\PhotoSync\`. To change the interval, edit `interval_minutes` in `config.json`.
-
-> Don't choose a PC folder inside the "Google Drive for desktop" folder. PhotoSync talks to Drive itself,
-> and two sync tools on one folder will fight.
+> Don't choose a PC folder inside another sync application's folder. Two sync engines acting on the same files can conflict.
 
 ## Step 5 – Android (Samsung)
 
