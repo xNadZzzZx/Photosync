@@ -57,7 +57,7 @@ class Gallery:
         nav.grid(row=0, column=0, rowspan=4, sticky="ns")
         ttk.Label(nav, text="Library", font=("Segoe UI", 15, "bold")).pack(anchor="w", pady=(0, 10))
         self.nav = {}
-        for section in ("Pictures", "Videos", "Favourites", "Recent", "Albums"):
+        for section in ("Pictures", "Videos", "Favourites", "Recently added", "Albums"):
             b = ttk.Button(nav, text=section, command=lambda s=section: self.navigate(s))
             b.pack(fill="x", pady=3, ipady=5)
             self.nav[section] = b
@@ -84,7 +84,7 @@ class Gallery:
         self.canvas.bind("<Next>", lambda _: self.change_page(1))
         controls = ttk.Frame(parent)
         controls.grid(row=2, column=1, sticky="ew")
-        for v, opts in ((self.sort, ("Newest first", "Oldest first", "Name A-Z", "Largest files")),
+        for v, opts in ((self.sort, ("Newest first", "Oldest first", "Date added – newest first", "Date added – oldest first", "Name A-Z", "Largest files")),
                         (self.group, ("Day", "Month", "Year", "None"))):
             box = ttk.Combobox(controls, state="readonly", textvariable=v, values=opts, width=13)
             box.pack(side="left", padx=(0, 5))
@@ -144,7 +144,7 @@ class Gallery:
                     pass
                 self.render(reset=True)
             self.info.set("Refreshing synchronized files...")
-            self.scan = self.scanner.submit(scan_library, path)
+            self.scan = self.scanner.submit(scan_library, path, os.path.join(self.cli.APP_DIR, 'gallery-dates.db'))
         except Exception as e:
             self.info.set(str(e))
 
@@ -192,7 +192,7 @@ class Gallery:
         self.resize_timer = self.frame.after(130, lambda: self.render(reset))
 
     def update_info(self):
-        self.info.set(f"{len(self.visible):,} of {len(self.items):,} media items · Local synced files · Dates by file modification")
+        self.info.set(f"{len(self.visible):,} of {len(self.items):,} media items · Local synced files · Capture dates · recently added on this device")
 
     def render(self, reset=False):
         if self.resize_timer:
@@ -233,10 +233,11 @@ class Gallery:
         side = max(70, min(side, cell - 8))
         y, col, last = 4, 0, None
         grouped = self.section != "Albums" or bool(self.album)
-        group = self.group.get() if grouped and self.sort.get() in ("Newest first", "Oldest first") else "None"
+        by_added = self.section == "Recently added" or self.sort.get().startswith("Date added")
+        group = self.group.get() if grouped and (by_added or self.sort.get() in ("Newest first", "Oldest first")) else "None"
         current = self.cards[self.page*self.PAGE:(self.page+1)*self.PAGE]
         for item, target, count in current:
-            label = date_group(item, group)
+            label = date_group(item, group, by_added)
             if label and label != last:
                 if col:
                     y += side + 45
@@ -377,7 +378,7 @@ class Gallery:
                 messagebox.showerror("PhotoSync", str(e), parent=w)
         def details():
             i=item()
-            messagebox.showinfo("Details", f"{i.relative}\n{datetime.fromtimestamp(i.modified):%Y-%m-%d %H:%M}\n{i.size:,} bytes", parent=w)
+            messagebox.showinfo("Details", f"{i.relative}\n{datetime.fromtimestamp(i.taken):%Y-%m-%d %H:%M}\n{i.size:,} bytes", parent=w)
         def star():
             try:
                 self.favourite(item())

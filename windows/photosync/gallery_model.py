@@ -2,6 +2,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 import os
+import re
+import sqlite3
+from functools import lru_cache
 import stat
 import time
 from .localfs import skipped
@@ -19,6 +22,16 @@ class Media:
     size: int
     video: bool
     stamp: int
+    captured: float = 0
+    added: float = 0
+
+    @property
+    def taken(self):
+        return self.captured or self.modified
+
+    @property
+    def date_added(self):
+        return self.added or self.modified
 
     @property
     def name(self):
@@ -39,7 +52,47 @@ def is_link(path):
     return stat.S_ISLNK(s.st_mode) or bool(getattr(s, "st_file_attributes", 0) & 0x400)
 
 
-def scan_library(root):
+_NAME_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?!\d)")
+
+
+@lru_cache(maxsize=16384)
+def capture_date(path, stamp, size, modified, video):
+    # Pillow reads EXIF without decoding the full photograph.
+    if not video:
+        try:
+            from PIL import Image
+            with Image.open(path) as image:
+                exif = image.getexif()
+                nested = exif.get_ifd(34665)
+                for tag, offset_tag in ((36867, 36881), (36868, 36882)):
+                    value = nested.get(tag) or exif.get(tag)
+                    offset = nested.get(offset_tag) or exif.get(offset_tag)
+                    if isinstance(value, str):
+                        try:
+                            value = value.strip()
+                            if isinstance(offset, str) and re.fullmatch(r"[+-]\d{2}:\d{2}", offset):
+                                d = datetime.strptime(value + offset, "%Y:%m:%d %H:%M:%S%z")
+                            else:
+                                d = datetime.strptime(value, "%Y:%m:%d %H:%M:%S")
+                            if d.timestamp() > 0:
+                                return d.timestamp()
+                        except (ValueError, OSError, OverflowError):
+                            pass
+        except Exception:
+            pass  # unsupported, incomplete or malformed image: use filename or modification date
+    for m in _NAME_DATE.finditer(os.path.basename(path)):
+        try:
+            d = datetime.strptime("".join(m.groups()), "%Y%m%d")
+            if d.timestamp() > 0:
+                return d.timestamp()
+        except (ValueError, OSError, OverflowError):
+            pass
+    return modified
+
+
+def scan_library(root, dates_db=None, now=None):
+    """Read media; optionally remember first discovery in an app-data SQLite catalogue."""
+    now = time.time() if now is None else now
     if not os.path.isdir(root):
         raise OSError("Photo library is unavailable: " + root)
     root = os.path.abspath(root)
@@ -69,8 +122,43 @@ def scan_library(root):
             if not stat.S_ISREG(s.st_mode):
                 continue
             relative = os.path.relpath(path, root).replace(os.sep, "/")
-            out.append(Media(relative, path, s.st_mtime, s.st_size, ext in VIDEOS, s.st_mtime_ns))
+            # Windows creation time is different from the preserved modification time.
+            created = getattr(s, "st_birthtime", s.st_ctime if os.name == "nt" else s.st_mtime)
+            captured = capture_date(path, s.st_mtime_ns, s.st_size, s.st_mtime, ext in VIDEOS)
+            out.append(Media(relative, path, s.st_mtime, s.st_size, ext in VIDEOS, s.st_mtime_ns,
+                             captured, created if 0 < created <= now else now))
+    if dates_db:
+        try:
+            out = remember_added(root, out, dates_db, now)
+        except (OSError, sqlite3.Error):
+            pass  # catalogue failure is not a synchronization failure
     return out
+
+
+def remember_added(root, items, dates_db, now):
+    from dataclasses import replace
+    os.makedirs(os.path.dirname(os.path.abspath(dates_db)), exist_ok=True)
+    identity = os.path.normcase(os.path.abspath(root))
+    conn = sqlite3.connect(dates_db, timeout=15)
+    try:
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS library (root TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE IF NOT EXISTS added (root TEXT, path TEXT, date REAL NOT NULL, PRIMARY KEY(root,path))")
+            initialized = conn.execute("SELECT 1 FROM library WHERE root=?", (identity,)).fetchone() is not None
+            previous = dict(conn.execute("SELECT path,date FROM added WHERE root=?", (identity,)))
+            result, fresh = [], []
+            for item in items:
+                added = previous.get(item.relative)
+                if added is None:
+                    added = now if initialized else item.date_added
+                    fresh.append((identity, item.relative, added))
+                result.append(replace(item, added=added))
+            conn.executemany("INSERT OR IGNORE INTO added(root,path,date) VALUES(?,?,?)", fresh)
+            if items:
+                conn.execute("INSERT OR IGNORE INTO library(root) VALUES(?)", (identity,))
+            return result
+    finally:
+        conn.close()
 
 
 def select_media(items, section="Pictures", query="", album="", favourites=(), sort="Newest first", now=None):
@@ -81,18 +169,24 @@ def select_media(items, section="Pictures", query="", album="", favourites=(), s
             continue
         if section == "Favourites" and item.relative not in favourites:
             continue
-        if section == "Recent" and item.modified < (time.time() if now is None else now) - 7 * 86400:
+        if section in ("Recent", "Recently added") and item.date_added < (time.time() if now is None else now) - 30 * 86400:
             continue
         if album and item.album != album:
             continue
         if needle and needle not in item.relative.casefold():
             continue
         result.append(item)
+    if section in ("Recent", "Recently added"):
+        return sorted(result, key=lambda x: (-x.date_added, x.relative.casefold()))
+    if sort == "Date added – newest first":
+        return sorted(result, key=lambda x: (-x.date_added, x.relative.casefold()))
+    if sort == "Date added – oldest first":
+        return sorted(result, key=lambda x: (x.date_added, x.relative.casefold()))
     if sort == "Name A-Z":
         return sorted(result, key=lambda x: (x.name.casefold(), x.relative.casefold()))
     if sort == "Largest files":
         return sorted(result, key=lambda x: (-x.size, x.relative.casefold()))
-    return sorted(result, key=lambda x: ((x.modified if sort == "Oldest first" else -x.modified), x.relative.casefold()))
+    return sorted(result, key=lambda x: ((x.taken if sort == "Oldest first" else -x.taken), x.relative.casefold()))
 
 
 def albums(items):
@@ -100,10 +194,10 @@ def albums(items):
     for item in select_media(items):
         groups.setdefault(item.album, []).append(item)
     return sorted(groups.items(), key=lambda g: (g[0].rsplit("/", 1)[-1].casefold() != "camera",
-                                                   -g[1][0].modified, g[0].casefold()))
+                                                   -g[1][0].taken, g[0].casefold()))
 
 
-def date_group(item, group):
+def date_group(item, group, by_added=False):
     if group == "None":
         return ""
-    return datetime.fromtimestamp(item.modified).strftime({"Day": "%Y-%m-%d", "Month": "%Y-%m", "Year": "%Y"}[group])
+    return datetime.fromtimestamp(item.date_added if by_added else item.taken).strftime({"Day": "%Y-%m-%d", "Month": "%Y-%m", "Year": "%Y"}[group])
