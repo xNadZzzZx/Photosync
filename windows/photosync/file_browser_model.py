@@ -22,6 +22,10 @@ class FileEntry:
     path: str
     modified: float
     size: int
+    stamp: int
+    device: int
+    inode: int
+    changed: int
 
     @property
     def name(self):
@@ -57,7 +61,7 @@ def scan_files(root):
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(s.st_mode):
-                out.append(FileEntry(os.path.relpath(path,root).replace(os.sep,"/"),path,s.st_mtime,s.st_size))
+                out.append(FileEntry(os.path.relpath(path,root).replace(os.sep,"/"),path,s.st_mtime,s.st_size,s.st_mtime_ns,s.st_dev,s.st_ino,s.st_ctime_ns))
     return out
 
 

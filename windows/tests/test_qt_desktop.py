@@ -14,6 +14,10 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QPainter,QPdfWriter
 from PIL import Image
 from photosync.file_browser_model import scan_files,filter_files
+from photosync.file_delete import move_to_trash
+from photosync.localfs import LocalFS, hash_file
+from photosync.engine import Entry, plan
+from photosync.state import State
 from photosync.desktop_settings import suggested_data_dir,validate_storage
 from photosync.qt_desktop import Window
 from photosync.qt_gallery import Viewer
@@ -79,6 +83,11 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(window.files.model.rowCount(),1)
                 window.files.table.setCurrentIndex(window.files.model.index(0,0))
                 self.wait_for(lambda:window.files.pdf.pageCount()==1)
+                # A displayed PDF must not keep the original file locked on Windows.
+                original=files/"Documents"/"report.pdf"
+                moved=original.with_name("temporary.pdf")
+                original.rename(moved)
+                moved.rename(original)
                 window.files.select_kind("All files")
                 window.files.search.setText("note")
                 self.assertEqual(window.files.model.rowCount(),1)
@@ -96,6 +105,45 @@ class DesktopTest(unittest.TestCase):
                 self.app.processEvents()
             self.assertTrue((photos/"DCIM"/"Camera"/"phone.jpg").is_file())
             self.assertTrue((files/"Documents"/"note.txt").is_file())
+
+    def test_fonesync_trash_preserves_history_and_excludes_recovery_copy(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):
+            import cli
+            importlib.reload(cli)
+            files=Path(tmp)/"files"
+            (files/"Documents").mkdir(parents=True)
+            p=files/"Documents"/"note.txt"
+            p.write_text("Keep a recoverable copy",encoding="utf-8")
+            cfg=cli.load_config()
+            cfg.update(files_enabled=True,files_local_folder=str(files))
+            cli.save_config(cfg)
+            db=State(os.path.join(cli.APP_DIR,"state-fonesync.db"))
+            try:
+                sha,md5=hash_file(str(p))
+                state=db.target("nasfiles")
+                state.set("Documents/note.txt",sha,md5)
+                state.commit()
+                selected=scan_files(str(files))[0]
+                with cli.Lock():
+                    with self.assertRaises(OSError):
+                        move_to_trash(cli,str(files),selected)
+                self.assertTrue(p.exists())
+                p.write_text("Changed after selection",encoding="utf-8")
+                with self.assertRaises(OSError):
+                    move_to_trash(cli,str(files),selected)
+                p.write_text("Keep a recoverable copy",encoding="utf-8")
+                selected=scan_files(str(files))[0]
+                recovery=Path(move_to_trash(cli,str(files),selected))
+                self.assertFalse(p.exists())
+                self.assertEqual(recovery.read_text(encoding="utf-8"),"Keep a recoverable copy")
+                self.assertEqual(scan_files(str(files)),[])
+                local=LocalFS(str(files),db).scan()
+                self.assertEqual(local,{})
+                self.assertEqual(state.all()["Documents/note.txt"],sha)
+                actions=plan(local,{"Documents/note.txt":Entry(sha,md5=md5)},state.all(),state.md5s())
+                self.assertEqual([(a.kind,a.path) for a in actions],[("delete_remote","Documents/note.txt")])
+            finally:
+                db.close()
 
     def test_data_directory_suggestion_and_preservation(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):

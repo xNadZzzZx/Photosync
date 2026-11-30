@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl, QBuffer, QIODevice
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QFram
     QSplitter, QStackedWidget, QTableView, QVBoxLayout, QWidget)
 from .file_browser_model import TYPES, filter_files, scan_files, size_label
 from .gallery_model import is_link
+from .file_delete import move_to_trash, trash_path
 from .qt_common import Tasks, title, button, decode_image
 
 COLUMNS=("Name","Modified","Type","Size","Folder")
@@ -136,6 +137,7 @@ class FileBrowser(QWidget):
         self.search.setMinimumWidth(230)
         top.addWidget(self.search)
         top.addWidget(button("↻  Refresh",self.refresh))
+        top.addWidget(button("Recycle bin",self.open_trash))
         layout.addLayout(top)
         layout.addWidget(title("Your synced documents and files from every device","Muted"))
         filters=QHBoxLayout()
@@ -205,10 +207,14 @@ class FileBrowser(QWidget):
         actions=QHBoxLayout()
         self.open_button=button("Open file",self.open_selected,"Primary")
         self.folder_button=button("Open folder",self.open_folder)
+        self.delete_button=button("Delete",self.delete_selected)
+        self.delete_button.setToolTip("Move to FoneSync recycle bin; synchronized deletions affect other devices")
+        self.delete_button.setEnabled(False)
         self.open_button.setEnabled(False)
         self.folder_button.setEnabled(False)
         actions.addWidget(self.open_button)
         actions.addWidget(self.folder_button)
+        actions.addWidget(self.delete_button)
         right.addLayout(actions)
         self.preview=QStackedWidget()
         self.preview_text=QPlainTextEdit()
@@ -218,6 +224,7 @@ class FileBrowser(QWidget):
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.addWidget(self.picture)
         self.pdf=QPdfDocument(self)
+        self.pdf_buffer=None
         self.pdf_view=QPdfView()
         self.pdf_view.setDocument(self.pdf)
         self.pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
@@ -313,11 +320,17 @@ class FileBrowser(QWidget):
     def clear_preview(self):
         self.selected=None
         self.preview_generation+=1
-        self.pdf.close()
+        old=self.pdf
+        self.pdf=QPdfDocument(self)
+        self.pdf_view.setDocument(self.pdf)
+        old.close()
+        old.deleteLater()
+        self.pdf_buffer=None
         self.name.setText("Select a file")
         self.details.setText("File information and preview will appear here.")
         self.open_button.setEnabled(False)
         self.folder_button.setEnabled(False)
+        self.delete_button.setEnabled(False)
         self.preview_text.clear()
         self.picture.clear()
         self.preview.setCurrentWidget(self.preview_text)
@@ -332,13 +345,37 @@ class FileBrowser(QWidget):
         self.details.setText(f"{entry.kind}  ·  {size_label(entry.size)}\n{datetime.fromtimestamp(entry.modified):%Y-%m-%d %H:%M}\n{entry.folder}")
         self.open_button.setEnabled(True)
         self.folder_button.setEnabled(True)
+        self.delete_button.setEnabled(True)
         try:
             if is_link(entry.path):
                 raise OSError("File is a link.")
             suffix=Path(entry.path).suffix.casefold()
             if suffix==".pdf":
-                self.pdf.load(entry.path)
-                self.preview.setCurrentWidget(self.pdf_view)
+                # Loading from a bounded memory buffer avoids holding a Windows
+                # file handle open while sync or a user moves the original PDF.
+                token=self.preview_generation
+                self.preview_text.setPlainText("Loading PDF…")
+                def read_pdf():
+                    if is_link(entry.path):
+                        raise OSError("File is a link.")
+                    limit=32*1024*1024
+                    with open(entry.path,"rb") as f:
+                        data=f.read(limit+1)
+                    if len(data)>limit:
+                        raise ValueError("PDF exceeds the 32 MB preview limit. Use Open file.")
+                    return data
+                def show_pdf(data):
+                    if token!=self.preview_generation:
+                        return
+                    self.pdf_buffer=QBuffer(self.pdf)
+                    self.pdf_buffer.setData(data)
+                    self.pdf_buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+                    self.pdf.load(self.pdf_buffer)
+                    self.preview.setCurrentWidget(self.pdf_view)
+                def pdf_error(error):
+                    if token==self.preview_generation:
+                        self.preview_text.setPlainText("Preview unavailable: "+error)
+                self.tasks.submit(read_pdf,show_pdf,pdf_error)
             elif entry.kind=="Pictures":
                 token=self.preview_generation
                 self.preview_text.setPlainText("Loading image...")
@@ -371,6 +408,51 @@ class FileBrowser(QWidget):
     def open_folder(self):
         if self.selected:
             open_local(self.selected.path,self,True)
+
+    def delete_selected(self):
+        item=self.selected
+        if item is None:
+            return
+        if getattr(self.window(),"busy",False):
+            QMessageBox.information(self,"FoneSync","Finish the current operation before deleting files.")
+            return
+        msg=QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Warning)
+        msg.setWindowTitle("Delete from FoneSync?")
+        msg.setTextFormat(Qt.TextFormat.PlainText)
+        msg.setText("Move this file to the FoneSync recycle bin?\n\n"+item.relative)
+        msg.setInformativeText("When this file has already synchronized, the next sync can also delete its copy from the NAS and your other devices. Remote edits or files not yet synchronized may reappear. A recoverable local copy will be kept.")
+        msg.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel)
+        msg.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        msg.button(QMessageBox.StandardButton.Yes).setText("Move to recycle bin")
+        if msg.exec()!=QMessageBox.StandardButton.Yes:
+            return
+        self.clear_preview()
+        try:
+            target=move_to_trash(self.cli,self.source,item)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"FoneSync",str(e))
+            self.refresh()
+            return
+        self.items=[x for x in self.items if x.relative!=item.relative]
+        self.apply_filter()
+        self.status.setText("Moved to recycle bin. The next sync will process the deletion.")
+        self.refresh()
+        QMessageBox.information(self,"FoneSync","File moved to the recycle bin.\n\nRecoverable copy:\n"+target)
+
+    def open_trash(self):
+        try:
+            cfg=self.cli.load_config()
+            if not cfg["files_enabled"]:
+                raise ValueError("Enable FoneSync first.")
+            path=trash_path(cfg["files_local_folder"])
+            if not os.path.isdir(path):
+                QMessageBox.information(self,"FoneSync","The FoneSync recycle bin is empty.")
+                return
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                raise OSError("Windows could not open the recycle bin.")
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"FoneSync",str(e))
 
     def close_tasks(self):
         self.pdf.close()
