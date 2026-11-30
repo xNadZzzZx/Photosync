@@ -1,13 +1,17 @@
 """Modern Windows shell, matching PhotoSync's Android palette and navigation."""
 import os
+import json
+from datetime import datetime
 from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
     QHBoxLayout,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
-    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget)
+    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QProgressBar)
 from .qt_common import Tasks,stylesheet,title,button
 from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
+from .progress import FILE as PROGRESS_FILE, summarize
+from .file_browser_model import size_label
 
 ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
@@ -58,6 +62,11 @@ class Window(QMainWindow):
         self.side_status.setWordWrap(True)
         self.side_status.setContentsMargins(10,8,8,5)
         side.addWidget(self.side_status)
+        self.side_progress=QProgressBar()
+        self.side_progress.setTextVisible(False)
+        self.side_progress.setFixedHeight(7)
+        self.side_progress.hide()
+        side.addWidget(self.side_progress)
         self.theme=button("☀  Light mode" if self.dark else "☾  Dark mode",self.toggle_theme)
         side.addWidget(self.theme)
         version=title("Version "+cli.VERSION,"Muted")
@@ -87,7 +96,7 @@ class Window(QMainWindow):
         right.addWidget(self.status)
         shell.addLayout(right,1)
         self.timer=QTimer(self)
-        self.timer.setInterval(3500)
+        self.timer.setInterval(2000)
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start()
         self.refresh_log()
@@ -174,6 +183,29 @@ class Window(QMainWindow):
         self.actions.append(self.autostart)
         cl.addWidget(self.autostart)
         l.addWidget(card)
+        progress_card,pl=self.card("Synchronization progress")
+        self.progress_groups={}
+        for library in ("PhotoSync","FoneSync"):
+            heading=QHBoxLayout()
+            heading.addWidget(title(library,"Heading"))
+            count=title("No progress recorded","Muted")
+            heading.addStretch()
+            heading.addWidget(count)
+            pl.addLayout(heading)
+            bar=QProgressBar()
+            bar.setTextVisible(False)
+            bar.setFixedHeight(8)
+            bar.setRange(0,100)
+            bar.setValue(0)
+            pl.addWidget(bar)
+            detail=title("","Muted")
+            detail.setWordWrap(True)
+            pl.addWidget(detail)
+            self.progress_groups[library]=(count,bar,detail)
+        self.progress_detail=title("Progress is available after the next sync.","Muted")
+        self.progress_detail.setWordWrap(True)
+        pl.addWidget(self.progress_detail)
+        l.addWidget(progress_card)
         log_card,log=self.card("Recent activity")
         self.log_view=QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -203,8 +235,93 @@ class Window(QMainWindow):
                 text="Synchronization in progress" if not paused else text
             self.side_status.setText(text)
             self.bg.setText(text)
+            self.refresh_progress()
         except Exception:
             self.side_status.setText("Background status unavailable")
+            self.side_progress.hide()
+
+    def refresh_progress(self):
+        try:
+            with open(os.path.join(self.cli.APP_DIR,PROGRESS_FILE),encoding="utf-8") as f:
+                snap=json.load(f)
+            if snap.get("version")!=1:
+                raise ValueError("Unknown progress version")
+        except (OSError,ValueError,TypeError):
+            for count,bar,detail in self.progress_groups.values():
+                count.setText("No progress recorded")
+                bar.setRange(0,100)
+                bar.setValue(0)
+                detail.setText("")
+            self.progress_detail.setText("Progress will appear after the next synchronization.")
+            self.side_progress.hide()
+            return
+        active=snap.get("status")=="running" and os.path.exists(os.path.join(self.cli.APP_DIR,"sync.lock"))
+        for library,(count,bar,detail) in self.progress_groups.items():
+            data=summarize(snap,library)
+            if not data["enabled"]:
+                count.setText("Not enabled in this pass")
+                bar.setRange(0,100)
+                bar.setValue(0)
+                detail.setText("")
+                continue
+            total,done=data["planned"],data["completed"]
+            pending,failed=data["pending"],data["failed"]
+            if data["known"]:
+                count.setText(f"{done:,} / {total:,} changes · {pending:,} pending"+(f" · {failed:,} failed" if failed else ""))
+                bar.setRange(0,100)
+                ok=all(r["status"]=="complete" for r in data["rows"])
+                bar.setValue(min(100,100*done//total) if total else (100 if ok else 0))
+            else:
+                count.setText(f"{done:,} completed · remaining total not yet known")
+                if active:
+                    bar.setRange(0,0)
+                else:
+                    bar.setRange(0,100)
+                    bar.setValue(0)
+            up,down=data["uploaded"],data["downloaded"]
+            ut,dt=data["upload_total"],data["download_total"]
+            lines=[f"↑ {data['upload_files']:,} files · {size_label(up)} / {size_label(ut)}  |  ↓ {data['download_files']:,} files · {size_label(down)} / {size_label(dt)}"
+                   + ("" if data["known"] else " (known targets only)")]
+            lines.append(f"Data remaining: {size_label(max(0,ut-up)+max(0,dt-down))}"+("" if data["known"] else " (known targets only)"))
+            for target in data["rows"]:
+                state=target["status"]
+                if not active and state in ("waiting","scanning","listing","syncing"):
+                    state="interrupted"
+                parts=[target["label"]+": "+state.capitalize()]
+                if target["matching"] is not None:
+                    parts.append(f"{target['matching']:,} already matching at scan")
+                if target["errors"]:
+                    parts.append(f"{target['errors']:,} error(s)")
+                if target["message"]:
+                    parts.append(target["message"])
+                lines.append(" · ".join(parts))
+            detail.setText("\n".join(lines))
+        key=snap.get("current_target")
+        current=snap.get("targets",{}).get(key)
+        if active and current:
+            stage={"scanning":"Scanning PC files","listing":"Checking remote library","syncing":"Synchronizing","complete":"Finishing target"}.get(current["status"],current["status"])
+            text=current["label"]+" · "+stage
+            if current.get("operation") and current.get("current"):
+                text+=" · "+current["operation"]+" "+current["current"]
+            self.progress_detail.setText(text)
+            self.side_status.setText(text[:180])
+            self.side_progress.show()
+            total=current["planned"]
+            if total is None:
+                self.side_progress.setRange(0,0)
+            else:
+                self.side_progress.setRange(0,100)
+                self.side_progress.setValue(min(100,100*current["completed"]//total) if total else 0)
+        else:
+            self.side_progress.hide()
+            finished=snap.get("finished_at")
+            stamp=datetime.fromtimestamp(finished).strftime("%Y-%m-%d %H:%M") if finished else ""
+            outcome={"complete":"Last pass completed","incomplete":"Last pass had errors or was blocked","running":"Last pass interrupted"}.get(snap.get("status"),"Last pass")
+            self.progress_detail.setText(outcome+(" · "+stamp if stamp else "")+" · File sizes count after each completed transfer; not network traffic. Operations are counted per target.")
+            if snap.get("status")!="complete":
+                self.side_status.setText(outcome)
+            elif not self.busy:
+                self.side_status.setText(outcome+(" · "+stamp if stamp else ""))
 
     def work(self,label,fn,done=None):
         if self.busy:

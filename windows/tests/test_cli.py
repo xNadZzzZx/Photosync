@@ -1,6 +1,7 @@
 """End-to-end: the real `photosync sync` code path against the simulated NAS,
 plus one unreachable target that must not stop the other."""
 import importlib
+import json
 import os
 import shutil
 import sys
@@ -37,11 +38,29 @@ class CliTest(unittest.TestCase):
             # Google has no key/sign-in here, so it fails - the NAS must still sync
             cli.sync_once(cfg)
             self.assertIn("/photo/PhotoSync/DCIM/Camera/a.jpg", F.FILES)
+            progress_path = os.path.join(cli.APP_DIR, "sync-progress.json")
+            with open(progress_path, encoding="utf-8") as f:
+                progress = json.load(f)
+            self.assertEqual(progress["status"], "incomplete")
+            self.assertEqual(progress["targets"]["google"]["status"], "error")
+            self.assertEqual(progress["targets"]["nas"]["status"], "complete")
+            self.assertEqual(progress["targets"]["nas"]["completed"], 1)
+            self.assertEqual(progress["targets"]["nas"]["uploaded"], len(b"photo a"))
             F.FILES["/photo/PhotoSync/DCIM/Camera/b.jpg"] = {"data": b"from phone", "mtime": 1700000000}
             cli.sync_once(cfg)
             with open(os.path.join(pc, "DCIM", "Camera", "b.jpg"), "rb") as f:
                 self.assertEqual(f.read(), b"from phone")
             self.assertEqual(int(os.path.getmtime(os.path.join(pc, "DCIM", "Camera", "b.jpg"))), 1700000000)
+            with open(progress_path, encoding="utf-8") as f:
+                progress = json.load(f)
+            nas = progress["targets"]["nas"]
+            self.assertEqual(nas["matching"], 1)
+            self.assertEqual(nas["planned"], 1)
+            self.assertEqual(nas["completed"], 1)
+            self.assertEqual(nas["downloaded"], len(b"from phone"))
+            cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None)
+            with open(progress_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), progress)
             log = open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8").read()
             self.assertIn("[Google Drive] sync failed", log)
             self.assertIn("[NAS] upload: DCIM/Camera/a.jpg", log)

@@ -57,6 +57,7 @@ jobs:
           python tests/test_nas.py
           python tests/test_proton.py
           python tests/test_cli.py
+          python tests/test_progress.py
           python -m pip install Pillow PySide6==6.8.3
           python tests/test_gallery.py
           python tests/test_qt_desktop.py

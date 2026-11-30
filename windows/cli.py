@@ -52,6 +52,7 @@ def _console():
 sys.path.insert(0, HERE)
 from photosync.engine import plan, execute, check_safety, skip_deleted, MassDeleteError  # noqa: E402
 from photosync.state import State  # noqa: E402
+from photosync.progress import Progress, FILE as PROGRESS_FILE  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
@@ -415,8 +416,11 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
         db = State(os.path.join(APP_DIR, "state-sha256.db"))
         dbf = None                                          # FoneSync: its own folder and its own database
         blocked = []
+        selected = targets(cfg, db)
+        progress = None if dry_run else Progress(selected, lambda data: atomic_json(os.path.join(APP_DIR, PROGRESS_FILE), data))
+        interrupted = True
         try:
-            for label, name, make in targets(cfg, db):
+            for label, name, make in selected:
                 files = name.endswith("files")
                 if files and dbf is None:
                     dbf = State(os.path.join(APP_DIR, "state-fonesync.db"))
@@ -424,11 +428,15 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                 ts = sdb.target(name)
                 remote = None
                 try:
+                    if progress:
+                        progress.stage(name, "scanning")
                     local = LocalFS(cfg["files_local_folder"] if files else cfg["local_folder"], sdb,
                                     os.path.join(APP_DIR, "trash-fonesync" if files else "trash"))
                     remote = make(ts)
                     t0 = time.time()
                     L, S = local.scan(), ts.all()
+                    if progress:
+                        progress.stage(name, "listing")
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
                         remote.known = set(L) | set(S)
                     R = remote.list_all()
@@ -442,24 +450,43 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                         for a in work:
                             preview_log(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
                         continue
+                    if progress:
+                        progress.plan(name, L, R, actions)
                     if not allow_mass_delete:
                         check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
                     counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
-                                     time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"))
+                                     time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"),
+                                     progress=(lambda event, action, size: progress.event(name, event, action, size)) if progress else None)
+                    if progress:
+                        errors = counts.get("errors", 0)
+                        progress.finish_target(name, "error" if errors else "complete",
+                                               "See activity log for failed operations." if errors else "", errors)
                     if work:
                         log.info(f"[{label}] sync finished in {time.time() - t0:.0f}s: " + ", ".join(
                             f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))
                 except MassDeleteError as e:
                     blocked.append(f"{label}: {e}")
+                    if progress:
+                        progress.finish_target(name, "blocked", str(e))
                 except Exception as e:       # one target down (offline, Google blocked...) - keep the other going
                     log.warning(f"[{label}] sync failed, will retry: {e}")
+                    if progress:
+                        progress.finish_target(name, "error", "Target unavailable or synchronization failed. See activity log.", 1)
                 finally:
                     if hasattr(remote, "logout"):
                         remote.logout()
+            interrupted = False
         finally:
-            db.close()
-            if dbf is not None:
-                dbf.close()
+            try:
+                db.close()
+                if dbf is not None:
+                    dbf.close()
+            except BaseException:
+                interrupted = True
+                raise
+            finally:
+                if progress:
+                    progress.finish(interrupted)
         if blocked:
             raise MassDeleteError(" / ".join(blocked))
 

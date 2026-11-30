@@ -38,6 +38,8 @@ def stylesheet(dark=True):
     QComboBox QAbstractItemView {{ background:{card}; selection-background-color:{tint}; }}
     QCheckBox {{ spacing:9px; padding:4px; }}
     QCheckBox::indicator {{ width:17px; height:17px; }}
+    QProgressBar {{ background:{line}; border:0; border-radius:4px; }}
+    QProgressBar::chunk {{ background:#3e7bfa; border-radius:4px; }}
     QSlider::groove:horizontal {{ background:{line}; height:4px; border-radius:2px; }}
     QSlider::handle:horizontal {{ background:#3e7bfa; width:15px; margin:-6px 0; border-radius:7px; }}
     QScrollArea, QScrollArea > QWidget > QWidget {{ border:0; background:{bg}; }}

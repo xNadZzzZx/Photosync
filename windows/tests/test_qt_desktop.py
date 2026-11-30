@@ -16,7 +16,7 @@ from PIL import Image
 from photosync.file_browser_model import scan_files,filter_files
 from photosync.file_delete import move_to_trash
 from photosync.localfs import LocalFS, hash_file
-from photosync.engine import Entry, plan
+from photosync.engine import Action, Entry, plan
 from photosync.state import State
 from photosync.desktop_settings import suggested_data_dir,validate_storage
 from photosync.qt_desktop import Window
@@ -100,6 +100,23 @@ class DesktopTest(unittest.TestCase):
                 window.toggle_theme()
                 self.assertNotEqual(window.dark,old_dark)
                 self.assertEqual(cli.load_config()["nas_folder"],"/PhotoSync")
+                from photosync.progress import Progress, FILE
+                p=Progress([("NAS","nas",None),("FoneSync (NAS)","nasfiles",None)],
+                    lambda data:cli.atomic_json(os.path.join(cli.APP_DIR,FILE),data))
+                p.plan("nas",{"photo.jpg":Entry("p",size=100)}, {}, [])
+                p.finish_target("nas","complete")
+                action=Action("download","note.txt")
+                p.plan("nasfiles",{}, {"note.txt":Entry("n",size=200)},[action])
+                p.event("nasfiles","downloaded",action,200)
+                p.event("nasfiles","done",action)
+                p.finish_target("nasfiles","complete")
+                p.finish()
+                window.refresh_progress()
+                count,bar,detail=window.progress_groups["FoneSync"]
+                self.assertIn("1 / 1",count.text())
+                self.assertIn("200 B",detail.text())
+                self.assertEqual(bar.value(),100)
+
             finally:
                 window.close()
                 self.app.processEvents()
