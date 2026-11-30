@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from photosync.engine import Entry, plan, execute, check_safety, MassDeleteError  # noqa: E402
@@ -183,6 +184,55 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((self.drive.uploads, self.drive.downloads), (up, down))
         self.assertIn("Album/IMG_5.jpg", self.phone.files())
         self.assertNotIn("IMG_5.jpg", self.phone.files())
+
+    def test_directory_listing_error_stops_sync(self):
+        self.phone.write("album/a.jpg", b"photo")
+        self.both()
+        state_before = self.phone.state.all()
+        with patch("photosync.localfs.os.scandir", side_effect=PermissionError("simulated read failure")):
+            with self.assertRaisesRegex(OSError, "Incomplete local scan"):
+                self.phone.sync()
+        self.assertEqual(self.drive.files, {"album/a.jpg": b"photo"})
+        self.assertEqual(self.phone.state.all(), state_before)
+        self.assertEqual(self.drive.trashed, [])
+        self.phone.sync()
+        self.assertEqual(self.drive.files, {"album/a.jpg": b"photo"})
+
+    def test_file_read_error_stops_sync(self):
+        self.phone.write("a.jpg", b"photo")
+        self.both()
+        state_before = self.phone.state.all()
+        self.phone.db.db.execute("DELETE FROM hashcache")
+        self.phone.db.commit()
+        with patch("photosync.localfs.hash_file", side_effect=PermissionError("simulated read failure")):
+            with self.assertRaisesRegex(OSError, "Incomplete local scan"):
+                self.phone.sync()
+        self.assertEqual(self.drive.files, {"a.jpg": b"photo"})
+        self.assertEqual(self.phone.state.all(), state_before)
+        self.assertEqual(self.drive.trashed, [])
+        self.phone.sync()
+        self.assertEqual(self.drive.files, {"a.jpg": b"photo"})
+
+    def test_file_changing_during_hash_stops_sync(self):
+        from photosync.localfs import hash_file
+        self.phone.write("a.jpg", b"photo")
+        self.both()
+        self.phone.db.db.execute("DELETE FROM hashcache")
+        self.phone.db.commit()
+
+        def changing_hash(path):
+            result = hash_file(path)
+            with open(path, "ab") as f:
+                f.write(b"changed")
+            return result
+
+        with patch("photosync.localfs.hash_file", side_effect=changing_hash):
+            with self.assertRaisesRegex(OSError, "File changed while hashing"):
+                self.phone.sync()
+        self.assertEqual(self.drive.files, {"a.jpg": b"photo"})
+        self.assertEqual(self.drive.trashed, [])
+        self.phone.sync()
+        self.assertEqual(self.drive.files, {"a.jpg": b"photochanged"})
 
     def test_mass_delete_is_blocked(self):
         for i in range(40):

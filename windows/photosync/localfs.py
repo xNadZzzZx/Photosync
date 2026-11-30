@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import time
 
@@ -42,7 +43,12 @@ class LocalFS:
         if not os.path.isdir(self.root):
             raise FileNotFoundError(f"Sync folder not found: {self.root}")
         out = {}
-        for dirpath, dirnames, filenames in os.walk(self.root):
+
+        def scan_error(exc):
+            # os.walk normally hides listing failures; a partial scan looks like a deletion.
+            raise OSError(f"Incomplete local scan: {exc}") from exc
+
+        for dirpath, dirnames, filenames in os.walk(self.root, onerror=scan_error):
             dirnames[:] = [d for d in dirnames if not skipped(d)]
             for name in filenames:
                 if skipped(name):
@@ -51,12 +57,19 @@ class LocalFS:
                 rel = os.path.relpath(full, self.root).replace(os.sep, "/")
                 try:
                     st = os.stat(full)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise OSError(f"Not a regular file: {full}")
                     hashes = self.state.cached_hash(rel, st.st_size, st.st_mtime_ns)
                     if hashes is None:
                         hashes = hash_file(full)
+                        after = os.stat(full)
+                        if (not stat.S_ISREG(after.st_mode)
+                                or (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                            raise OSError(f"File changed while hashing: {full}")
                         self.state.cache_hash(rel, st.st_size, st.st_mtime_ns, *hashes)
-                except OSError:
-                    continue  # file is being written or was just removed; next run gets it
+                except OSError as exc:
+                    raise OSError(f"Incomplete local scan: {full}: {exc}") from exc
                 out[rel] = Entry(hashes[0], st.st_size, st.st_mtime, md5=hashes[1])
         self.state.prune_cache(set(out))
         self.state.commit()

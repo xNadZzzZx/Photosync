@@ -77,8 +77,9 @@ public class SyncSimulation {
             Files.walk(root.toPath()).filter(Files::isRegularFile).forEach(x -> out.add(root.toPath().relativize(x).toString().replace('\\', '/')));
             return out;
         }
-        Map<String, Integer> sync() throws Exception {
-            LocalFolder lf = new LocalFolder(root, trash, st, null);
+        Map<String, Integer> sync() throws Exception { return sync(root); }
+        Map<String, Integer> sync(File source) throws Exception {
+            LocalFolder lf = new LocalFolder(source, trash, st, null);
             List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
             Sync.checkSafety(a, Math.max(st.all().size(), 1), 20, 0.25);
             return Sync.execute(a, lf, d, st, name, "20261127-1100", s -> {});
@@ -140,6 +141,26 @@ public class SyncSimulation {
         check(drive.uploads == u && drive.downloads == dl && phone.files().contains("old/b-renamed.jpg")
                 && !pc.files().contains("old/a.jpg"), "MD5-only files: rename and delete recognised");
 
+
+        // Simulate an unreadable directory and a file vanishing during enumeration, independent of OS permissions.
+        Set<String> remoteBefore = new HashSet<>(drive.files.keySet());
+        Map<String, String> stateBefore = phone.st.all();
+        File inaccessible = new File(phone.root.getPath()) {
+            @Override public File[] listFiles() { return null; }
+        };
+        boolean scanBlocked = false;
+        try { phone.sync(inaccessible); } catch (IOException e) { scanBlocked = true; }
+        check(scanBlocked && remoteBefore.equals(drive.files.keySet()) && stateBefore.equals(phone.st.all()),
+                "directory listing failure stops sync without remote deletes or history changes");
+        File incomplete = new File(phone.root.getPath()) {
+            @Override public File[] listFiles() { return new File[]{new File(phone.root, "vanished-during-scan.jpg")}; }
+        };
+        scanBlocked = false;
+        try { phone.sync(incomplete); } catch (IOException e) { scanBlocked = true; }
+        check(scanBlocked && remoteBefore.equals(drive.files.keySet()) && stateBefore.equals(phone.st.all()),
+                "file disappearing during scan stops sync without remote deletes");
+        phone.sync();
+        check(remoteBefore.equals(drive.files.keySet()), "normal sync resumes after transient scan failure");
 
         for (int i = 0; i < 40; i++) pc.write("bulk/" + i + ".jpg", "x" + i);
         pc.sync(); phone.sync();
