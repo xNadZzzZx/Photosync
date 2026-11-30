@@ -57,13 +57,15 @@ jobs:
           python tests/test_nas.py
           python tests/test_proton.py
           python tests/test_cli.py
+          python -m pip install Pillow
+          python tests/test_gallery.py
       - name: Build PhotoSync-x.y.z.exe
         shell: bash
         working-directory: windows
         run: |
           V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
           echo "VERSION = \"$V\"" > photosync/version.py
-          pip install pyinstaller
+          pip install pyinstaller Pillow
           pyinstaller --onedir --noconsole --name PhotoSync --hidden-import photosync.desktop cli.py
           echo "PHOTOSYNC_WINDOWS_VERSION=$V" >> "$GITHUB_ENV"
       - name: Build Windows installer
