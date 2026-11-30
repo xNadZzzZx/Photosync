@@ -147,12 +147,25 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("pc"), {"upload": 1})
         self.assertEqual(self.sync("phone"), {"download": 1})
 
+    def test_same_size_corrupt_upload_not_recorded_as_synced(self):
+        self.write("phone", "DCIM/a.jpg", b"original")
+        root, st = self.dev("phone")
+        F.CFG["CORRUPT_UPLOAD"] = True
+        self.assertEqual(self.sync("phone"), {"errors": 1})
+        remote = F.FILES["/photo/PhotoSync/DCIM/a.jpg"]
+        self.assertEqual(len(remote["data"]), len(b"original"))
+        self.assertNotEqual(remote["data"], b"original")
+        self.assertNotIn("DCIM/a.jpg", st.target("nas").all())
+        self.assertIsNone(st.target("nas").remote_md5("DCIM/a.jpg", len(b"original"), remote["mtime"]))
+        with open(os.path.join(root, "DCIM", "a.jpg"), "rb") as f:
+            self.assertEqual(f.read(), b"original")
+
     def test_nas_forgets_md5_task(self):
         """Error 599 (NAS lost the MD5 task): retried, then the file is read instead; sync goes on."""
         self.write("tab", "DCIM/a.jpg", b"A" * 1000)
         self.write("tab", "DCIM/b.jpg", b"B" * 1000)
         self.assertEqual(self.sync("tab").get("upload"), 2)
-        self.assertEqual(F.CFG["md5_tasks"], 0)           # uploads are confirmed by size, no NAS MD5 needed
+        self.assertEqual(F.CFG["md5_tasks"], 2)           # each upload independently verified on the NAS
         F.FILES.pop("/photo/PhotoSync/.photosync-index.json")   # no shared list: the slow way
         self.write("pc", "DCIM/a.jpg", b"A" * 1000)          # files already here must be compared first
         self.write("pc", "DCIM/b.jpg", b"B" * 1000)
