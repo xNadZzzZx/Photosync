@@ -175,6 +175,12 @@ CLI commands remain available from an existing terminal: `PhotoSync.exe sync`, `
 
 > Don't choose a PC folder inside another sync application's folder. Two sync engines acting on the same files can conflict.
 
+### Windows gallery
+
+The Gallery tab opens your existing local synchronized photo library. Pictures, Videos, Favourites, Recent and Albums are available with filename/album search, sorting, date grouping and adjustable tile sizes. Open a photo for a larger preview, previous/next controls, slideshow, details or Open file. Videos open in your Windows player. The catalogue refreshes automatically while the gallery is open. Dates currently use modification times; favourites are local to this PC. Files in Locked, PhotoSync-Locked, hidden or .nomedia folders are excluded from gallery browsing (this is not encryption or filesystem access control).
+
+Windows is another device in the same shared library, not a new NAS album. The photo storage path may already contain photos; the separate application data directory holds only the database, settings and logs. Existing sync history is protected against changing the library root.
+
 ## Step 5 – Android (Samsung)
 
 1. Copy `PhotoSync-x.y.z.apk` to the phone (or download it there from the Release page) and open it.

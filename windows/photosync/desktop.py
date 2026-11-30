@@ -8,19 +8,23 @@ import subprocess
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
+from .gallery import Gallery
 
 
 def launch(cli):
     root = tk.Tk()
     root.title("PhotoSync " + cli.VERSION)
-    root.geometry("830x700")
-    root.minsize(680, 570)
+    root.geometry("1120x780")
+    root.minsize(790, 580)
     if cli.DATA_LOCATION_ERROR:
         messagebox.showerror("PhotoSync", cli.DATA_LOCATION_ERROR, parent=root)
         root.destroy()
         return
     cli.setup_logging(console=False)
     cfg = cli.load_config()
+    # A new NAS-only user need not sign into Google unless they enable it.
+    if not os.path.isfile(cli.CONFIG):
+        cfg["google_enabled"] = False
     jobs = queue.Queue()
     busy = False
     values = {}
@@ -29,14 +33,18 @@ def launch(cli):
     background = tk.StringVar(value="")
     book = ttk.Notebook(root)
     book.pack(fill="both", expand=True, padx=14, pady=(12, 6))
+    pictures = ttk.Frame(book, padding=12)
     overview = ttk.Frame(book, padding=14)
     folders = ttk.Frame(book, padding=14)
     nas = ttk.Frame(book, padding=14)
     cloud = ttk.Frame(book, padding=14)
-    book.add(overview, text="Overview")
+    book.add(pictures, text="Gallery")
+    book.add(overview, text="Sync & activity")
     book.add(folders, text="Folders")
     book.add(nas, text="Synology NAS")
     book.add(cloud, text="Cloud accounts")
+    gallery = Gallery(pictures, cli)
+    book.bind("<<NotebookTabChanged>>", lambda _: gallery.set_active(book.select() == str(pictures)))
     footer = ttk.Frame(root, padding=10)
     footer.pack(fill="x")
     ttk.Label(footer, textvariable=status, wraplength=530).pack(side="left", fill="x", expand=True)
@@ -204,24 +212,25 @@ def launch(cli):
     button(overview, "Refresh activity", refresh_log, anchor="e", pady=5)
 
     heading(folders, "Local storage")
-    field(folders, "local_folder", "Photo library", "dir")
+    field(folders, "local_folder", "Local photo copy (PC)", "dir")
     check(folders, "files_enabled", "Enable FoneSync documents and files")
-    field(folders, "files_local_folder", "FoneSync library", "dir")
-    field(folders, "data_dir", "Application data", "dir", initial=cli.APP_DIR)
-    ttk.Label(folders, text="Choose a separate, empty data folder on another drive before the first sync. Existing data stays where it is. Do not use overlapping folders.",
+    field(folders, "files_local_folder", "Local FoneSync copy (PC)", "dir")
+    field(folders, "data_dir", "Windows settings/database", "dir", initial=cli.APP_DIR)
+    ttk.Label(folders, text="PhotoSync downloads the existing shared NAS library into the local photo folder above. It may already contain photos; no new shared NAS folder is required. Application data is only for settings, logs and the database; choose a separate empty folder for that on a new PC, or leave it unchanged.",
               wraplength=690).pack(anchor="w", pady=8)
     field(folders, "interval_minutes", "Sync interval (minutes)")
     field(folders, "device_name", "Device name")
     heading(nas, "Synology NAS connection")
+    ttk.Label(nas, text="Use exactly the same NAS photo and FoneSync paths as on your Android devices. Do not create a separate NAS folder for Windows.", wraplength=720).pack(anchor="w", pady=(0, 8))
     check(nas, "nas_enabled", "Sync photos with Synology NAS")
     field(nas, "nas_quickconnect_id", "QuickConnect ID")
     field(nas, "nas_lan_url", "LAN URL (prefer HTTPS)")
     field(nas, "nas_user", "Username")
     field(nas, "password", "Password", password=True, initial="")
     field(nas, "otp", "2-step code (if required)", password=True, initial="")
-    field(nas, "nas_folder", "NAS photo folder")
+    field(nas, "nas_folder", "Existing NAS photo folder")
     check(nas, "files_nas", "Sync FoneSync files with NAS")
-    field(nas, "files_nas_folder", "NAS FoneSync folder")
+    field(nas, "files_nas_folder", "Existing NAS FoneSync folder")
     heading(cloud, "Google Drive")
     check(cloud, "google_enabled", "Sync photos with Google Drive")
     field(cloud, "drive_folder", "Google photo folder")
@@ -251,6 +260,8 @@ def launch(cli):
             if not c[k].strip("/"):
                 raise ValueError("Choose a specific NAS folder, not the server root.")
             c[k] = "/" + c[k].strip("/")
+        if not any(c[k] for k in ("nas_enabled", "google_enabled", "proton_enabled")) and not c["files_enabled"]:
+            raise ValueError("Enable at least one sync target. For your existing NAS library, enable Synology NAS on its tab.")
         if c["files_enabled"] and not any(c[k] for k in ("files_nas", "files_google", "files_proton")):
             raise ValueError("Choose at least one FoneSync target.")
         if (c["nas_enabled"] or (c["files_enabled"] and c["files_nas"])) and (
@@ -347,6 +358,7 @@ def launch(cli):
             values["google_key"].set("")
             values["data_dir"].set(cli.APP_DIR)
             book.select(overview)
+            gallery.refresh()
             status.set("Settings saved. Preview before starting synchronization.")
             refresh_log()
         work("Saving settings and checking selected accounts (browser sign-in may open)...", task, saved)
@@ -362,6 +374,9 @@ def launch(cli):
     refresh_log()
     if not os.path.isfile(cli.CONFIG):
         book.select(folders)
-        status.set("First setup: select folders, configure NAS or cloud, and save.")
+        status.set("First setup: choose local storage, connect your existing NAS or cloud library, and save.")
+    else:
+        book.select(pictures)
+        gallery.set_active(True)
     tick()
     root.mainloop()
