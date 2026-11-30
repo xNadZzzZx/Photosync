@@ -2,6 +2,7 @@ package dev.photosync.app.core;
 
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -110,9 +111,10 @@ public class LocalFolder implements Sync.Local {
     }
 
     @Override public File tempFile(String path) throws IOException {
-        File t = new File(file(path).getPath() + TEMP_SUFFIX);
-        mkdirs(t.getParentFile());
-        return t;
+        File parent = file(path).getParentFile();
+        mkdirs(parent);
+        // Same directory as the destination, but never shared with another transfer.
+        return File.createTempFile(".photosync-", TEMP_SUFFIX, parent);
     }
 
     @Override public Sync.Entry finishDownload(File tmp, String path, Sync.Entry remote) throws IOException {
@@ -123,8 +125,9 @@ public class LocalFolder implements Sync.Local {
         }
         if (remote.mtimeMs > 0) tmp.setLastModified(remote.mtimeMs);
         File dest = file(path);
-        if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + dest);
-        if (!tmp.renameTo(dest)) throw new IOException("Cannot write " + dest);
+        // A single atomic rename: never unlink the original first. If the filesystem
+        // cannot do this, fail safely instead of falling back to delete + rename.
+        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         state.cacheHash(path, dest.length(), dest.lastModified(), h[0], h[1]);
         Sync.Entry e = new Sync.Entry(h[0], dest.length(), dest.lastModified(), null, h[1]);
         entries.put(path, e);
