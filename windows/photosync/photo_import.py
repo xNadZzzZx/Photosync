@@ -6,18 +6,20 @@ A completed copy is published from an excluded staging file on the same volume.
 import hashlib
 import os
 import stat
+import sqlite3
 import tempfile
 
 from .gallery_model import IMAGES, VIDEOS, is_link, private_name
 from .safe_paths import relative, safe_join, segment
+from .import_history import FILENAME, connect_history, record_import
 
-DEFAULT_ALBUM = "Pictures/Imported"
+DEFAULT_ALBUM = "DCIM/Camera"
 MEDIA_EXTENSIONS = IMAGES | VIDEOS
 
 
 def import_album(album=""):
-    """Android's usual shared roots are DCIM and Pictures."""
-    if not album or album.split("/")[0] not in ("DCIM", "Pictures"):
+    """An open public album takes precedence over the normal camera folder."""
+    if not album or album == "(Library root)":
         return DEFAULT_ALBUM
     relative(album)
     if any(private_name(p) or p.endswith((" ", ".")) for p in album.split("/")):
@@ -62,6 +64,8 @@ def _destination(root, album):
         raise OSError("The configured photo library is unavailable or redirected.")
     current = root
     parts = album.split("/")
+    if parts[0] not in ("DCIM", "Pictures") and not os.path.isdir(safe_join(root, album)):
+        raise ValueError("Choose an existing synchronized album, or create one under Pictures.")
     for i, part in enumerate(parts):
         if os.path.lexists(os.path.join(current, ".nomedia")):
             raise OSError("This album is hidden by a .nomedia file.")
@@ -150,6 +154,36 @@ def _publish(source, root, album):
             os.unlink(stage)
 
 
+def _configured_root(cli, source_root):
+    if not os.path.isfile(cli.CONFIG):
+        raise ValueError("Save your PhotoSync settings before importing.")
+    root = os.path.abspath(cli.load_config()["local_folder"])
+    if os.path.normcase(root) != os.path.normcase(os.path.abspath(source_root)):
+        raise ValueError("The configured photo folder changed. Reopen the gallery.")
+    if not os.path.isdir(root) or is_link(root):
+        raise OSError("The configured photo library is unavailable or redirected.")
+    return root
+
+
+def new_album_path(name):
+    name = name.strip()
+    segment(name)
+    if private_name(name) or name.endswith((".", " ")):
+        raise ValueError("Choose a public album name.")
+    return "Pictures/" + name
+
+
+def create_album(cli, source_root, name):
+    """Create (or open) a real folder under the existing Pictures root."""
+    album = new_album_path(name)
+    with cli.Lock() as lock:
+        if lock is None:
+            raise OSError("Synchronization is running. Try again when this pass finishes.")
+        root = _configured_root(cli, source_root)
+        _destination(root, album)
+    return album
+
+
 def import_media(cli, source_root, album, paths):
     """Copy a batch under the same lock as synchronization.
 
@@ -164,20 +198,23 @@ def import_media(cli, source_root, album, paths):
     with cli.Lock() as lock:
         if lock is None:
             raise OSError("Synchronization is running. Try importing when this pass finishes.")
-        if not os.path.isfile(cli.CONFIG):
-            raise ValueError("Save your PhotoSync settings before importing.")
-        root = os.path.abspath(cli.load_config()["local_folder"])
-        if os.path.normcase(root) != os.path.normcase(os.path.abspath(source_root)):
-            raise ValueError("The configured photo folder changed. Reopen the gallery.")
-        if not os.path.isdir(root) or is_link(root):
-            raise OSError("The configured photo library is unavailable or redirected.")
-        for path in paths:
-            try:
-                result = _publish(path, root, album)
+        root = _configured_root(cli, source_root)
+        history = connect_history(os.path.join(cli.APP_DIR, FILENAME))
+        try:
+            for path in paths:
+                try:
+                    result = _publish(path, root, album)
+                except (OSError, ValueError) as e:
+                    errors.append(f"{os.path.basename(path)}: {e}")
+                    continue
                 if result is None:
                     skipped += 1
-                else:
-                    copied.append(result)
-            except (OSError, ValueError) as e:
-                errors.append(f"{os.path.basename(path)}: {e}")
+                    continue
+                copied.append(result)
+                try:
+                    record_import(history, root, result, _regular(safe_join(root, result)))
+                except (OSError, ValueError, sqlite3.Error) as e:
+                    errors.append(f"{result}: copied successfully, but history could not be recorded: {e}")
+        finally:
+            history.close()
     return copied, skipped, errors

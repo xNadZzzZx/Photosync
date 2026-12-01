@@ -11,7 +11,7 @@ from .qt_files import FileBrowser
 from .device_activity import device_label
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 
-ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Albums":"▤","Screenshots":"▣",
+ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Imported":"↓","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
 
 def deletion_confirmation(parent, review):

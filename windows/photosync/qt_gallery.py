@@ -1,6 +1,7 @@
 """Android-inspired photo gallery and native Qt media viewer."""
 import json
 import os
+import sqlite3
 from collections import OrderedDict
 from datetime import datetime
 from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal
@@ -9,13 +10,14 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
     QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget,
-    QGraphicsView,QGraphicsScene,QGraphicsPixmapItem,QFileDialog)
+    QGraphicsView,QGraphicsScene,QGraphicsPixmapItem,QFileDialog,QInputDialog)
 from .gallery_model import scan_library, select_media, albums, date_group, is_link
 from .qt_common import Tasks, button, title, decode_image
 from .qt_files import open_local
-from .photo_import import import_album, import_media, is_media_path, MEDIA_EXTENSIONS
+from .photo_import import import_album, import_media, is_media_path, MEDIA_EXTENSIONS, create_album, new_album_path
+from .import_history import FILENAME as IMPORT_HISTORY, read_imports
 
-SECTIONS=("Pictures","Videos","Favourites","Recently added","Albums","Screenshots")
+SECTIONS=("Pictures","Videos","Favourites","Recently added","Imported","Albums","Screenshots")
 
 class PhotoCanvas(QGraphicsView):
     """Fit-to-window by default; zoom around the pointer and pan by dragging."""
@@ -295,6 +297,7 @@ class Gallery(QWidget):
         self.cli=cli
         self.setAcceptDrops(True)
         self.items,self.visible=[],[]
+        self.folder_dirs=set()
         self.section="Pictures"
         self.album=""
         self.page=0
@@ -323,6 +326,8 @@ class Gallery(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(200)
         top.addWidget(self.search)
+        self.new_album_button=button("＋ New album",self.prompt_new_album)
+        top.addWidget(self.new_album_button)
         top.addWidget(button("＋ Import",self.choose_import,"Primary"))
         top.addWidget(button("↻ Refresh",self.refresh))
         self.layout.addLayout(top)
@@ -391,8 +396,9 @@ class Gallery(QWidget):
             self.schedule()
         kind=event.type()
         if kind in (QEvent.Type.DragEnter,QEvent.Type.DragMove,QEvent.Type.Drop):
-            if obj is self.scroll.viewport() or obj is getattr(self,"content",None):
-                self.handle_import_drop(event,kind==QEvent.Type.Drop)
+            target=obj.property("importAlbum")
+            if obj is self.scroll.viewport() or obj is getattr(self,"content",None) or target:
+                self.handle_import_drop(event,kind==QEvent.Type.Drop,target or None)
                 return True
         return super().eventFilter(obj,event)
 
@@ -408,7 +414,7 @@ class Gallery(QWidget):
     def destination_album(self):
         return import_album(self.album)
 
-    def handle_import_drop(self,event,dropped):
+    def handle_import_drop(self,event,dropped,album=None):
         mime=event.mimeData()
         paths=[url.toLocalFile() for url in mime.urls() if url.isLocalFile()] if mime.hasUrls() else []
         if not paths or not any(is_media_path(p) for p in paths) or not (event.possibleActions() & Qt.DropAction.CopyAction):
@@ -418,7 +424,7 @@ class Gallery(QWidget):
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
         if dropped:
-            self.start_import(paths)
+            self.start_import(paths,album)
 
     def choose_import(self):
         patterns=" ".join("*."+ext for ext in sorted(MEDIA_EXTENSIONS))
@@ -426,7 +432,39 @@ class Gallery(QWidget):
         if paths:
             self.start_import(paths)
 
-    def start_import(self,paths):
+    def prompt_new_album(self):
+        if getattr(self.window(),"busy",False):
+            QMessageBox.information(self,"PhotoSync","Finish the current operation before creating an album.")
+            return
+        name,ok=QInputDialog.getText(self,"New album","Name of the new folder under Pictures:")
+        if ok:
+            self.make_album(name)
+
+    def make_album(self,name):
+        window=self.window()
+        if getattr(window,"busy",False):
+            return
+        try:
+            if not os.path.isfile(self.cli.CONFIG):
+                raise ValueError("Save your PhotoSync settings before creating an album.")
+            root=os.path.abspath(self.cli.load_config()["local_folder"])
+            new_album_path(name)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        def done(album):
+            window.navigate("Albums")
+            self.folder_dirs.add(album)
+            self.search.clear()
+            self.open_card(album)
+            self.emit_counts()
+            self.import_refresh_pending=self.scan is not None
+            if self.scan is None:
+                self.refresh()
+            window.status.setText("Album ready · drop photos here to import directly into "+album)
+        window.work("Creating album…",lambda:create_album(self.cli,root,name),done)
+
+    def start_import(self,paths,destination=None):
         window=self.window()
         if getattr(window,"busy",False):
             QMessageBox.information(self,"PhotoSync","Finish the current operation before importing.")
@@ -435,7 +473,7 @@ class Gallery(QWidget):
             if not os.path.isfile(self.cli.CONFIG):
                 raise ValueError("Save your PhotoSync settings before importing.")
             root=os.path.abspath(self.cli.load_config()["local_folder"])
-            album=self.destination_album()
+            album=import_album(destination) if destination is not None else self.destination_album()
         except (OSError,ValueError) as e:
             QMessageBox.warning(self,"PhotoSync",str(e))
             return
@@ -444,9 +482,12 @@ class Gallery(QWidget):
             return import_media(self.cli,root,album,paths)
         def done(result):
             copied,skipped,errors=result
-            message=f"{len(copied):,} imported · {skipped:,} already present · {len(errors):,} failed"
+            message=f"{len(copied):,} imported · {skipped:,} already present · {len(errors):,} issue(s)"
             if copied:
                 message+=" · "+album+" · will synchronize on the next enabled photo sync"
+                if self.section=="Imported":
+                    self.page=0
+                    self.scroll.verticalScrollBar().setValue(0)
                 if self.scan is not None:
                     self.import_refresh_pending=True
                 else:
@@ -491,6 +532,7 @@ class Gallery(QWidget):
             if path!=self.source or fav!=self.fav_file:
                 self.source,self.fav_file=path,fav
                 self.items,self.favourites=[],set()
+                self.folder_dirs=set()
                 self.cache.clear()
                 self.album=""
                 self.page=0
@@ -501,17 +543,30 @@ class Gallery(QWidget):
                     pass
                 self.render()
             self.status.setText("Refreshing synchronized files…")
-            self.scan=self.scan_tasks.submit(lambda:scan_library(path, os.path.join(self.cli.APP_DIR,"gallery-dates.db")),self.loaded,self.failed)
+            dates_db=os.path.join(self.cli.APP_DIR,"gallery-dates.db")
+            imports_db=os.path.join(self.cli.APP_DIR,IMPORT_HISTORY)
+            def scan():
+                folders=set()
+                warning=""
+                try:
+                    records=read_imports(imports_db,path)
+                except (OSError,sqlite3.Error) as e:
+                    records={}
+                    warning=" · Import history unavailable: "+str(e)
+                return scan_library(path,dates_db,album_dirs=folders,import_records=records),folders,warning
+            self.scan=self.scan_tasks.submit(scan,self.loaded,self.failed)
         except Exception as e:
             self.failed(str(e))
 
-    def loaded(self,items):
+    def loaded(self,result):
         self.scan=None
-        if set(items)!=set(self.items):
+        items,folders,warning=result
+        if set(items)!=set(self.items) or folders!=self.folder_dirs:
             self.items=items
+            self.folder_dirs=folders
             self.render()
         self.emit_counts()
-        self.status.setText("Local synchronized library · capture dates · recently added on this device · favourites on this PC")
+        self.status.setText("Local synchronized library · capture dates · imported on this PC"+warning)
         if self.import_refresh_pending:
             self.import_refresh_pending=False
             self.refresh()
@@ -519,6 +574,7 @@ class Gallery(QWidget):
     def failed(self,error):
         self.scan=None
         self.items=[]
+        self.folder_dirs=set()
         self.render()
         self.status.setText("Gallery unavailable: "+error)
         self.emit_counts()
@@ -529,7 +585,8 @@ class Gallery(QWidget):
     def emit_counts(self):
         self.counts_changed.emit({"Pictures":len(self.items),"Videos":sum(x.video for x in self.items),
             "Favourites":sum(x.relative in self.favourites for x in self.items),
-            "Recently added":len(select_media(self.items,"Recently added")),"Albums":len(albums(self.items)),
+            "Recently added":len(select_media(self.items,"Recently added")),
+            "Imported":len(select_media(self.items,"Imported")),"Albums":len(albums(self.items,self.folder_dirs)),
             "Screenshots":sum("screenshot" in x.relative.casefold() for x in self.items)})
 
     def render(self):
@@ -548,14 +605,21 @@ class Gallery(QWidget):
             self.drop_hint.setText("Drop photos or videos here · copies to "+self.destination_album())
         except ValueError:
             self.drop_hint.setText("Choose a public DCIM or Pictures album to import.")
-        self.sort.setEnabled(self.section != "Recently added")
+        self.sort.setEnabled(self.section not in ("Recently added","Imported"))
+        self.new_album_button.setVisible(self.section=="Albums")
         self.back.setVisible(bool(self.album))
         section="Pictures" if self.section in ("Albums","Screenshots") else self.section
         self.visible=select_media(self.items,section,self.search.text(),self.album,self.favourites,self.sort.currentText())
         if self.section=="Screenshots":
             self.visible=[x for x in self.visible if "screenshot" in x.relative.casefold()]
         is_albums=self.section=="Albums" and not self.album
-        cards=[(g[0],name,len(g)) for name,g in albums(self.visible)] if is_albums else [(x,i,None) for i,x in enumerate(self.visible)]
+        if is_albums:
+            existing={x.album for x in self.items}
+            query=self.search.text().strip().casefold()
+            empty={p for p in self.folder_dirs-existing if query in p.casefold()}
+            cards=[(g[0] if g else None,name,len(g)) for name,g in albums(self.visible,empty)]
+        else:
+            cards=[(x,i,None) for i,x in enumerate(self.visible)]
         self.pages=max(1,(len(cards)+self.PAGE-1)//self.PAGE)
         self.page=min(self.page,self.pages-1)
         self.page_label.setText(f"{self.page+1} / {self.pages}")
@@ -567,11 +631,12 @@ class Gallery(QWidget):
         cols=max(1,(width-6)//(side+6))
         side=max(72,min(270,(width-6)//cols-6))
         row,col,last=0,0,None
+        by_imported=self.section=="Imported"
         by_added=self.section=="Recently added" or self.sort.currentText().startswith("Date added")
-        group=self.group.currentText() if not is_albums and (by_added or self.sort.currentText() in ("Newest first","Oldest first")) else "None"
+        group=self.group.currentText() if not is_albums and (by_imported or by_added or self.sort.currentText() in ("Newest first","Oldest first")) else "None"
         current=cards[self.page*self.PAGE:(self.page+1)*self.PAGE]
         for item,target,count in current:
-            heading=date_group(item,group,by_added)
+            heading=date_group(item,group,by_added,by_imported) if item else ""
             if heading and heading!=last:
                 if col:
                     row+=1
@@ -585,21 +650,25 @@ class Gallery(QWidget):
             tl=QVBoxLayout(tile)
             tl.setContentsMargins(0,0,0,0)
             tl.setSpacing(3)
-            b=QPushButton("▶ Video" if item.video else item.name.rpartition(".")[2].upper())
+            b=QPushButton("Empty album" if item is None else "▶ Video" if item.video else item.name.rpartition(".")[2].upper())
             b.setObjectName("Tile")
             b.setFixedSize(side,side)
             b.setIconSize(QSize(side-3,side-3))
-            b.setToolTip(item.relative)
+            b.setToolTip(target if is_albums else item.relative)
+            if is_albums:
+                b.setAcceptDrops(True)
+                b.setProperty("importAlbum",target)
+                b.installEventFilter(self)
             b.clicked.connect(lambda checked=False,t=target:self.open_card(t))
             tl.addWidget(b)
             caption=(target.rsplit("/",1)[-1]+f" · {count:,}" if is_albums else
                      ("♥  " if item.relative in self.favourites else "")+item.name)
             label=title(caption[:max(12,side//7)],"Muted")
-            label.setToolTip(item.relative)
+            label.setToolTip(target if is_albums else item.relative)
             label.setFixedWidth(side)
             tl.addWidget(label)
             self.grid.addWidget(tile,row,col)
-            if not item.video:
+            if item is not None and not item.video:
                 key=(item.path,item.stamp,item.size,side)
                 if key in self.cache:
                     pix=self.cache[key]
@@ -624,7 +693,8 @@ class Gallery(QWidget):
                 row+=1
                 col=0
         if not current:
-            self.grid.addWidget(title("No matching synchronized photos or videos.","Muted"),0,0)
+            message="No files imported on this PC yet." if self.section=="Imported" else "No matching synchronized photos or videos."
+            self.grid.addWidget(title(message,"Muted"),0,0)
         self.scroll.verticalScrollBar().setValue(oldpos)
 
     def open_card(self,target):

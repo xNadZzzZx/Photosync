@@ -24,6 +24,8 @@ class Media:
     stamp: int
     captured: float = 0
     added: float = 0
+    import_seq: int = 0
+    imported_ns: int = 0
 
     @property
     def taken(self):
@@ -90,7 +92,7 @@ def capture_date(path, stamp, size, modified, video):
     return modified
 
 
-def scan_library(root, dates_db=None, now=None):
+def scan_library(root, dates_db=None, now=None, album_dirs=None, import_records=None):
     """Read media; optionally remember first discovery in an app-data SQLite catalogue."""
     now = time.time() if now is None else now
     if not os.path.isdir(root):
@@ -99,6 +101,7 @@ def scan_library(root, dates_db=None, now=None):
     if is_link(root):
         raise OSError("Select a real photo library folder, not a link or junction.")
     out = []
+    import_records = import_records or {}
     def fail(exc):
         raise exc
     for directory, dirs, names in os.walk(root, onerror=fail, followlinks=False):
@@ -106,6 +109,10 @@ def scan_library(root, dates_db=None, now=None):
             dirs[:] = []
             continue
         dirs[:] = [n for n in dirs if not private_name(n) and not is_link(os.path.join(directory, n))]
+        if album_dirs is not None and not dirs:
+            folder = os.path.relpath(directory, root).replace(os.sep, "/")
+            if "/" in folder and folder.split("/")[0] in ("DCIM", "Pictures"):
+                album_dirs.add(folder)
         for name in names:
             if private_name(name):
                 continue
@@ -125,8 +132,10 @@ def scan_library(root, dates_db=None, now=None):
             # Windows creation time is different from the preserved modification time.
             created = getattr(s, "st_birthtime", s.st_ctime if os.name == "nt" else s.st_mtime)
             captured = capture_date(path, s.st_mtime_ns, s.st_size, s.st_mtime, ext in VIDEOS)
+            record = import_records.get(relative)
+            seq, imported_ns = record[2:] if record and record[:2] == (s.st_size, s.st_mtime_ns) else (0, 0)
             out.append(Media(relative, path, s.st_mtime, s.st_size, ext in VIDEOS, s.st_mtime_ns,
-                             captured, created if 0 < created <= now else now))
+                             captured, created if 0 < created <= now else now, seq, imported_ns))
     if dates_db:
         try:
             out = remember_added(root, out, dates_db, now)
@@ -165,6 +174,8 @@ def select_media(items, section="Pictures", query="", album="", favourites=(), s
     needle = query.strip().casefold()
     result = []
     for item in items:
+        if section == "Imported" and not item.import_seq:
+            continue
         if section == "Videos" and not item.video:
             continue
         if section == "Favourites" and item.relative not in favourites:
@@ -176,6 +187,8 @@ def select_media(items, section="Pictures", query="", album="", favourites=(), s
         if needle and needle not in item.relative.casefold():
             continue
         result.append(item)
+    if section == "Imported":
+        return sorted(result, key=lambda x: (-x.import_seq, x.relative.casefold()))
     if section in ("Recent", "Recently added"):
         return sorted(result, key=lambda x: (-x.date_added, x.relative.casefold()))
     if sort == "Date added – newest first":
@@ -189,15 +202,18 @@ def select_media(items, section="Pictures", query="", album="", favourites=(), s
     return sorted(result, key=lambda x: ((x.taken if sort == "Oldest first" else -x.taken), x.relative.casefold()))
 
 
-def albums(items):
+def albums(items, empty=()):
     groups = {}
     for item in select_media(items):
         groups.setdefault(item.album, []).append(item)
+    for folder in empty:
+        groups.setdefault(folder, [])
     return sorted(groups.items(), key=lambda g: (g[0].rsplit("/", 1)[-1].casefold() != "camera",
-                                                   -g[1][0].taken, g[0].casefold()))
+                                                   -g[1][0].taken if g[1] else 0, g[0].casefold()))
 
 
-def date_group(item, group, by_added=False):
+def date_group(item, group, by_added=False, by_imported=False):
     if group == "None":
         return ""
-    return datetime.fromtimestamp(item.date_added if by_added else item.taken).strftime({"Day": "%Y-%m-%d", "Month": "%Y-%m", "Year": "%Y"}[group])
+    stamp = item.imported_ns / 1e9 if by_imported else item.date_added if by_added else item.taken
+    return datetime.fromtimestamp(stamp).strftime({"Day": "%Y-%m-%d", "Month": "%Y-%m", "Year": "%Y"}[group])
