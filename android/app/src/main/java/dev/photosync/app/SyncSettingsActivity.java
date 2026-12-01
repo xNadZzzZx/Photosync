@@ -197,6 +197,29 @@ public class SyncSettingsActivity extends Activity {
             else { SyncWorker.stop(this); toast("Automatic sync is off"); }
         });
 
+        // ---- Notifications
+        c = section(col, "🔔", "Notifications", () -> prefs.getBoolean("prominent_sync_notification", false)
+                ? "Prominent sync progress" : "Standard sync progress");
+        small(c, "Keep synchronization progress easy to find while a task is running. "
+                + "Android controls the final notification order. Your existing sound and notification permissions are respected.");
+        CompoundButton prominent = toggle(c, "Prominent sync notification", prefs.getBoolean("prominent_sync_notification", false));
+        prominent.setOnCheckedChangeListener((btn, on) -> {
+            prefs.edit().putBoolean("prominent_sync_notification", on).apply();
+            refreshSummaries();
+        });
+        c.addView(Ui.button(this, "Android progress notification settings", false, v -> {
+            SyncWorker.ensureChannel(this);
+            startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, SyncWorker.progressChannel(this)));
+        }), wrap());
+        c.addView(Ui.button(this, "Deletion alert settings", false, v -> {
+            SyncWorker.ensureChannel(this);
+            startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, SyncWorker.REVIEW_CHANNEL));
+        }), wrap());
+
         // ---- Sharing
         c = section(col, "📤", "Sharing", () -> prefs.getBoolean("strip_location", true) ? "Location removed from shared photos" : "Location kept");
         CompoundButton strip = toggle(c, "Remove location from photos I share", prefs.getBoolean("strip_location", true));
