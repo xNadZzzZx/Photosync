@@ -95,7 +95,7 @@ class AlbumStyleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             a=Device(Path(tmp)/"pc","3"*32)
             album=create_album(a,str(a.root),"Family",{"color":"#30A46C","emoji":"👨‍👩‍👧","cover":""})
-            self.assertEqual(album,"Pictures/Family")
+            self.assertEqual(album,"DCIM/Family")
             self.assertTrue((a.root/album).is_dir())
             self.assertEqual(read_styles(a,a.cfg)[album]["emoji"],"👨‍👩‍👧")
             for path in ("../escape","Pictures/Locked","Pictures/.hidden"):

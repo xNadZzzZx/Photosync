@@ -36,6 +36,23 @@ class NasTests(unittest.TestCase):
             st.close()
         shutil.rmtree(self.base, ignore_errors=True)
 
+    def test_incomplete_getinfo_requires_independent_absence_check(self):
+        F._mkdirs("/photo/PhotoSync/DCIM/Camera")
+        F.FILES["/photo/PhotoSync/DCIM/Camera/still.jpg"]={"data":b"photo","mtime":1700000000}
+        n=self.nas()
+        n.connect()
+        try:
+            F.CFG["INCOMPLETE_GETINFO"]=True
+            n.assert_current("DCIM/Camera/deleted.jpg",None)
+            n.assert_current("DCIM/Removed/deleted.jpg",None)
+            with self.assertRaisesRegex(N.NasError,"still exists"):
+                n.assert_current("DCIM/Camera/still.jpg",None)
+            F.CFG["INCOMPLETE_LIST"]=True
+            with self.assertRaisesRegex(N.NasError,"complete NAS directory listing"):
+                n.assert_current("DCIM/Camera/deleted.jpg",None)
+        finally:
+            n.logout()
+
     def nas(self, state=None, **kw):
         args = dict(quickconnect_id="myid", lan_url="http://127.0.0.1:1", user="photo",
                     password="secret", folder="/photo/PhotoSync", state=state)

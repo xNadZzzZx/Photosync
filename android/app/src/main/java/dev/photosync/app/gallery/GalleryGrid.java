@@ -364,8 +364,9 @@ public class GalleryGrid {
 
         Cell(SquareFrame f) {
             super(f);
-            int gap = Ui.dp(c, 1);
+            int gap = Ui.dp(c, 2);
             f.setPadding(gap, gap, gap, gap);
+            Ui.round(f, 9);
             img = new ImageView(c);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
             img.setBackgroundColor(Ui.placeholder(c));

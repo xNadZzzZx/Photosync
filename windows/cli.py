@@ -464,6 +464,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
     with Lock() as lk:
         if lk is None:
             log.info("Another sync is already running; skipping.")
+            if approval_requests is not None:
+                raise OSError("Another sync is already running. Review again when it finishes.")
             return
         db = State(os.path.join(APP_DIR, "state-sha256.db"))
         dbf = None                                          # FoneSync: its own folder and its own database
@@ -486,10 +488,13 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         except Exception as e:
                             log.warning("Device activity unavailable: %s", e)
                     t0 = time.time()
+                    log.info("[%s] %s: checking local files", label, "Preview" if dry_run else "Sync")
                     L, S = local.scan(), ts.all()
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
                         remote.known = set(L) | set(S)
+                    log.info("[%s] Checking remote files", label)
                     R = remote.list_all()
+                    log.info("[%s] Compared %s local and %s remote files", label, len(L), len(R))
                     actions = plan(L, R, S, ts.md5s())
                     if hasattr(remote, "deleted_md5s") and any(a.kind == "upload" and a.path not in S for a in actions):
                         # photos deleted elsewhere: to this PC's Recycle bin, not uploaded again
@@ -508,6 +513,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         preview_log(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
                         for a in work:
                             preview_log("  " + preview_action(a, target_name(name, label)))
+                        if problem:
+                            log.info("[%s] Reviewing %s planned deletions", label, deletion_count(actions))
                         sources = remote.deletion_sources(actions, L) if problem and hasattr(remote, "deletion_sources") else {}
                         review = deletion_review(label, name, token, actions, len(S), sources, cfg["device_name"])
                         if deletion_count(actions):
@@ -535,6 +542,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                     blocked.append(f"{label}: {e}")
                 except Exception as e:       # one target down (offline, Google blocked...) - keep the other going
                     log.warning(f"[{label}] sync failed, will retry: {e}")
+                    if dry_run:
+                        preview_log(f"{label}: CHECK FAILED — {e}")
                 finally:
                     if hasattr(remote, "logout"):
                         remote.logout()

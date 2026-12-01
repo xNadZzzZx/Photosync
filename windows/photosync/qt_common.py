@@ -2,15 +2,16 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QObject, QTimer, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QPixmap, QPainter, QFont, QColor, QIcon
+from PySide6.QtCore import Qt, QRectF
 from PySide6.QtWidgets import QPushButton, QLabel
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageDraw
 
 def stylesheet(dark=True):
     bg, bar, card, text, muted, line, hover = (
-        ("#000000","#121212","#161616","#f2f2f2","#9a9a9a","#303030","#242424") if dark else
+        ("#18202D","#202B3A","#283546","#F4F7FC","#B6C5D8","#46566B","#35465C") if dark else
         ("#fcfcfc","#f4f4f4","#ffffff","#111111","#6b6b6b","#dddddd","#e9e9e9"))
-    tint = "#1c2c4e" if dark else "#e1ebff"
+    tint = "#254773" if dark else "#e1ebff"
     return f"""
     QWidget {{ background:{bg}; color:{text}; font-family:'Segoe UI'; font-size:13px; }}
     QMainWindow, QDialog {{ background:{bg}; }}
@@ -24,20 +25,24 @@ def stylesheet(dark=True):
     QPushButton, QToolButton {{ border:0; border-radius:18px; background:{card}; padding:9px 15px; }}
     QPushButton:hover, QToolButton:hover {{ background:{hover}; }}
     QPushButton:pressed, QToolButton:pressed {{ background:{tint}; color:#3e7bfa; }}
-    QPushButton:disabled {{ color:{muted}; }}
+    QPushButton:disabled {{ color:{muted}; background:{bar}; }}
+    QPushButton#Primary:disabled {{ background:{bar}; color:{muted}; }}
     QPushButton#Primary {{ background:#3e7bfa; color:white; font-weight:600; }}
     QPushButton#Primary:hover {{ background:#4c8dff; }}
     QPushButton#Nav {{ text-align:left; border-radius:20px; background:transparent; padding:12px 16px; font-size:14px; }}
     QPushButton#Nav:hover {{ background:{hover}; }}
     QPushButton#Nav:checked, QPushButton#Filter:checked {{ background:{tint}; color:#3e7bfa; font-weight:600; }}
-    QPushButton#Tile {{ border-radius:8px; padding:0; background:{card}; }}
+    QPushButton#Tile {{ border-radius:12px; padding:0; background:{card}; }}
     QPushButton#Filter {{ border-radius:12px; padding:8px 12px; }}
     QLineEdit, QComboBox, QSpinBox {{ border:1px solid {line}; border-radius:13px; padding:8px 12px; background:{card}; selection-background-color:#3e7bfa; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color:#3e7bfa; }}
     QComboBox::drop-down {{ border:0; width:20px; }}
     QComboBox QAbstractItemView {{ background:{card}; selection-background-color:{tint}; }}
-    QCheckBox {{ spacing:9px; padding:4px; }}
-    QCheckBox::indicator {{ width:17px; height:17px; }}
+    QCheckBox {{ spacing:10px; padding:6px; background:transparent; color:{text}; }}
+    QCheckBox::indicator {{ width:20px; height:20px; border:2px solid {muted}; border-radius:5px; background:{card}; }}
+    QCheckBox::indicator:hover {{ border-color:#60a5fa; }}
+    QCheckBox::indicator:checked {{ background:#3e7bfa; border:3px solid #BBD9FF; }}
+    QCheckBox::indicator:disabled {{ background:{bar}; border-color:{line}; }}
     QSlider::groove:horizontal {{ background:{line}; height:4px; border-radius:2px; }}
     QSlider::handle:horizontal {{ background:#3e7bfa; width:15px; margin:-6px 0; border-radius:7px; }}
     QScrollArea, QScrollArea > QWidget > QWidget {{ border:0; background:{bg}; }}
@@ -120,6 +125,7 @@ def decode_image(path, width, height, crop=False):
             image=ImageOps.exif_transpose(src).convert("RGB")
             if crop:
                 image=ImageOps.fit(image,(width,height),Image.Resampling.LANCZOS)
+                return rounded_image(image)
             else:
                 image.thumbnail((width,height),Image.Resampling.LANCZOS)
             w,h=image.size
@@ -127,3 +133,34 @@ def decode_image(path, width, height, crop=False):
             return QImage(raw,w,h,w*3,QImage.Format.Format_RGB888).copy()
     except (OSError,ValueError,Image.DecompressionBombError):
         return QImage()
+
+
+def rounded_image(image):
+    """Antialiased transparent corners for square gallery thumbnails only."""
+    image=image.convert("RGBA")
+    w,h=image.size
+    radius=max(3,min(12,round(min(w,h)*0.085)))
+    mask=Image.new("L",(w*3,h*3))
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,w*3-1,h*3-1),radius=radius*3,fill=255)
+    image.putalpha(mask.resize((w,h),Image.Resampling.LANCZOS))
+    return QImage(image.tobytes(),w,h,w*4,QImage.Format.Format_RGBA8888).copy()
+
+
+def nav_icon(glyph,color):
+    """Coloured Android-like icon chips, independent of OS emoji colour support."""
+    pix=QPixmap(64,64)
+    pix.fill(Qt.GlobalColor.transparent)
+    p=QPainter(pix)
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(2,2,60,60),15,15)
+        p.setPen(QColor("#ffffff"))
+        f=QFont("Segoe UI Emoji")
+        f.setPixelSize(34)
+        p.setFont(f)
+        p.drawText(QRectF(0,0,64,64),Qt.AlignmentFlag.AlignCenter,glyph)
+    finally:
+        p.end()
+    return QIcon(pix)

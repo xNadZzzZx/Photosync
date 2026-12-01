@@ -61,6 +61,10 @@ class NasError(Exception):
         self.code = code
 
 
+class IncompleteNasInfo(NasError):
+    """The NAS did not provide enough information to verify a file."""
+
+
 class NeedOtp(NasError):
     pass
 
@@ -287,15 +291,30 @@ class Nas:
                    {"folder_path": json.dumps([parent or "/"]), "name": json.dumps([name]), "force_parent": "true"})
 
     def _list_dir(self, nas_dir):
-        offset, out = 0, []
+        offset, out, names, expected_total = 0, [], set(), None
         while True:
             d = self._call("SYNO.FileStation.List", "list",
                            {"folder_path": nas_dir, "additional": json.dumps(["size", "time"]),
                             "offset": offset, "limit": 1000})
-            files = d.get("files", [])
+            try:
+                files, total = d["files"], int(d["total"])
+                if not isinstance(files, list) or total < 0 or int(d.get("offset", offset)) != offset:
+                    raise ValueError("Invalid listing")
+                if expected_total is not None and total != expected_total:
+                    raise ValueError("Directory changed while listing")
+                expected_total = total
+                for f in files:
+                    name = f["name"]
+                    if not isinstance(name, str) or not name or name in names or f.get("error"):
+                        raise ValueError("Incomplete or repeated entry")
+                    names.add(name)
+                if offset+len(files)>total or (not files and offset<total):
+                    raise ValueError("Incomplete listing")
+            except (KeyError, TypeError, ValueError, AttributeError) as e:
+                raise NasError("Could not verify complete NAS directory listing: "+nas_dir) from e
             out += files
             offset += len(files)
-            if not files or offset >= d.get("total", 0):
+            if offset == total:
                 return out
 
     def md5_of(self, nas_path, fallback=None, tries=3):
@@ -329,19 +348,53 @@ class Nas:
     def _info(self, nas_path):
         d = self._call("SYNO.FileStation.List", "getinfo",
                        {"path": json.dumps([nas_path]), "additional": json.dumps(["size", "time"])})
-        f = d["files"][0]
-        if f.get("error"):
-            code = f["error"]["code"]
-            raise NasError(f"NAS getinfo failed ({code})", code)
-        if f.get("isdir"):
-            raise NasError("Expected a file, found a folder: " + nas_path)
-        return int(f["additional"]["size"]), int(f["additional"]["time"]["mtime"])
+        try:
+            files=d["files"]
+            if not isinstance(files,list) or len(files)!=1 or not isinstance(files[0],dict):
+                raise ValueError("Unexpected getinfo reply")
+            f=files[0]
+            if f.get("error"):
+                code=int(f["error"]["code"])
+                raise NasError(f"NAS getinfo failed ({code})", code)
+            if f.get("isdir"):
+                raise NasError("Expected a file, found a folder: " + nas_path)
+            if f.get("path",nas_path)!=nas_path:
+                raise ValueError("NAS returned a different path")
+            size,mtime=int(f["additional"]["size"]),int(f["additional"]["time"]["mtime"])
+            if size<0:
+                raise ValueError("Invalid size")
+            return size,mtime
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
+            raise IncompleteNasInfo("NAS file information incomplete: "+nas_path) from e
+
+    def _confirm_absent(self, rel):
+        # Some DSM versions return a getinfo row without 'additional' for a
+        # missing file. Never interpret that alone as proof of deletion.
+        # Independently confirm absence in a complete parent listing.
+        absolute=self._abs(rel)
+        parent,name=absolute.rsplit("/",1)
+        while True:
+            try:
+                rows=self._list_dir(parent)
+            except NasError as e:
+                if e.code != 408 or parent == self.folder or not parent.startswith(self.folder+"/"):
+                    raise
+                parent,name=parent.rsplit("/",1)
+                continue
+            if any(row["name"].casefold()==name.casefold() for row in rows):
+                raise NasError("Cannot verify absence; NAS path or parent still exists: "+rel)
+            return
 
     def assert_current(self, rel, expected):
         """Verify remote bytes without trusting the shared index or local cache."""
         absolute = self._abs(rel)
         try:
             before = self._info(absolute)
+        except IncompleteNasInfo:
+            if expected is not None:
+                raise
+            self._confirm_absent(rel)
+            return
         except NasError as e:
             if e.code == 408 and expected is None:
                 return
