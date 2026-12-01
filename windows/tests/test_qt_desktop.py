@@ -212,6 +212,35 @@ class DesktopTest(unittest.TestCase):
                 f.table.selectAll()
                 self.assertEqual(len(f.selected_entries()),3)
                 self.assertEqual(f.delete_button.text(),"Delete (3)")
+                # Right-click a selected row without collapsing the bulk selection.
+                pos=f.table.visualRect(f.model.index(0,0)).center()
+                self.assertEqual(len(f.context_entries(pos)),3)
+                bulk=f.context_menu(f.selected_entries())
+                actions={a.text():a for a in bulk.actions() if not a.isSeparator()}
+                self.assertNotIn("Open file",actions)
+                self.assertIn("Delete (3) to recycle bin…",actions)
+                actions["Copy full paths"].trigger()
+                self.assertEqual(set(self.app.clipboard().text().splitlines()),
+                                 {x.path for x in f.selected_entries()})
+                actions["Copy files (3)"].trigger()
+                self.assertEqual({os.path.normcase(os.path.normpath(url.toLocalFile())) for url in self.app.clipboard().mimeData().urls()},
+                                 {os.path.normcase(os.path.normpath(x.path)) for x in f.selected_entries()})
+                self.app.clipboard().clear()
+                with patch.object(f,"delete_selected") as delete:
+                    actions["Delete (3) to recycle bin…"].trigger()
+                    self.assertEqual(len(delete.call_args.args[0]),3)
+                    self.assertEqual(delete.call_args.args[1],str(files))
+                bulk.deleteLater()
+                with patch.object(f,"context_menu") as make_menu:
+                    event=QContextMenuEvent(QContextMenuEvent.Reason.Mouse,pos,f.table.viewport().mapToGlobal(pos))
+                    self.app.sendEvent(f.table.viewport(),event)
+                    make_menu.assert_called_once()
+                    self.assertEqual(len(make_menu.call_args.args[0]),3)
+                f.table.clearSelection()
+                self.assertEqual(len(f.context_entries(pos)),1)
+                one=f.context_menu(f.selected_entries())
+                self.assertIn("Open file",[a.text() for a in one.actions()])
+                one.deleteLater()
                 f.table.clearSelection()
                 self.assertFalse(f.delete_button.isEnabled())
                 window.files.select_kind("PDF")
