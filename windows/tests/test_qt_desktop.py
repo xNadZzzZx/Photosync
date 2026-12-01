@@ -13,8 +13,8 @@ from unittest.mock import patch
 faulthandler.enable()
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
-from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QPainter,QPdfWriter,QWheelEvent,QDragEnterEvent,QDropEvent
+from PySide6.QtWidgets import QApplication,QPushButton
+from PySide6.QtGui import QPainter,QPdfWriter,QWheelEvent,QDragEnterEvent,QDropEvent,QContextMenuEvent
 from PySide6.QtCore import Qt,QPoint,QPointF,QMimeData,QUrl
 from PySide6.QtTest import QTest
 from PIL import Image
@@ -27,6 +27,8 @@ from photosync.desktop_settings import suggested_data_dir,validate_storage
 from photosync.qt_desktop import Window, deletion_confirmation
 from photosync.deletion_review import deletion_review, preview_action
 from photosync.qt_gallery import Viewer
+from photosync.gallery_model import scan_library
+from photosync.photo_actions import trash_photo
 
 class DesktopTest(unittest.TestCase):
     @classmethod
@@ -102,11 +104,38 @@ class DesktopTest(unittest.TestCase):
             try:
                 self.wait_for(lambda:len(window.gallery.items)==1)
                 self.assertEqual(window.gallery.items[0].relative,"DCIM/Camera/phone.jpg")
+                self.assertFalse(window.windowIcon().isNull())
                 window.navigate("Recently added")
                 self.assertEqual(len(window.gallery.visible),1)
                 self.assertFalse(window.gallery.sort.isEnabled())
                 window.navigate("Pictures")
                 self.wait_for(lambda:len(window.gallery.cache)>0)
+                print("  Qt smoke test: context menus",flush=True)
+                g=window.gallery
+                item=g.items[0]
+                tile=next(b for b in g.content.findChildren(QPushButton) if b.toolTip()==item.relative)
+                with patch.object(g,"show_context_menu") as show:
+                    event=QContextMenuEvent(QContextMenuEvent.Reason.Mouse,QPoint(5,5),tile.mapToGlobal(QPoint(5,5)))
+                    self.app.sendEvent(tile,event)
+                    show.assert_called_once()
+                    self.assertEqual(show.call_args.args[1],item)
+                    show.reset_mock()
+                    event=QContextMenuEvent(QContextMenuEvent.Reason.Mouse,QPoint(5,5),g.content.mapToGlobal(QPoint(5,5)))
+                    self.app.sendEvent(g.content,event)
+                    show.assert_called_once()
+                    self.assertIsNone(show.call_args.args[1])
+                menu=g.context_menu(item)
+                actions={a.text():a for a in menu.actions() if not a.isSeparator()}
+                self.assertIn("Delete to recycle bin…",actions)
+                actions["Add to favourites"].trigger()
+                self.assertIn(item.relative,g.favourites)
+                menu.deleteLater()
+                menu=g.context_menu()
+                self.assertIn("New album…",[a.text() for a in menu.actions()])
+                menu.deleteLater()
+                menu=g.context_menu(album="DCIM/Camera")
+                self.assertIn("Import into this album…",[a.text() for a in menu.actions()])
+                menu.deleteLater()
                 print("  Qt smoke test: open viewer",flush=True)
                 viewer=Viewer(window.gallery,window.gallery.items,0)
                 viewer.show()
@@ -226,6 +255,41 @@ class DesktopTest(unittest.TestCase):
                 self.app.processEvents()
             self.assertTrue((photos/"DCIM"/"Camera"/"phone.jpg").is_file())
             self.assertTrue((files/"Documents"/"Projects"/"note.txt").is_file())
+
+    def test_photo_recovery_keeps_sync_history(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):
+            import cli
+            importlib.reload(cli)
+            photos=Path(tmp)/"photos"
+            (photos/"DCIM"/"Camera").mkdir(parents=True)
+            file=photos/"DCIM"/"Camera"/"photo.jpg"
+            file.write_bytes(b"photo bytes")
+            cfg=cli.load_config()
+            cfg.update(local_folder=str(photos))
+            cli.save_config(cfg)
+            db=State(os.path.join(cli.APP_DIR,"state-sha256.db"))
+            try:
+                sha,md5=hash_file(str(file))
+                ts=db.target("nas")
+                ts.set("DCIM/Camera/photo.jpg",sha,md5)
+                ts.commit()
+                item=scan_library(str(photos))[0]
+                with cli.Lock():
+                    with self.assertRaises(OSError):
+                        trash_photo(cli,str(photos),item)
+                file.write_bytes(b"changed")
+                with self.assertRaises(OSError):
+                    trash_photo(cli,str(photos),item)
+                file.write_bytes(b"photo bytes")
+                item=scan_library(str(photos))[0]
+                target=Path(trash_photo(cli,str(photos),item))
+                self.assertFalse(file.exists())
+                self.assertEqual(target.read_bytes(),b"photo bytes")
+                self.assertEqual(scan_library(str(photos)),[])
+                self.assertEqual(LocalFS(str(photos),db).scan(),{})
+                self.assertEqual(ts.all()["DCIM/Camera/photo.jpg"],sha)
+            finally:
+                db.close()
 
     def test_bulk_delete_preflights_every_file(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):

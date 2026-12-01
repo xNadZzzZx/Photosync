@@ -52,6 +52,11 @@ def stylesheet(dark=True):
     QTabWidget::pane {{ border:0; }}
     QTabBar::tab {{ background:{bar}; padding:10px 15px; border-radius:12px; margin:3px; }}
     QTabBar::tab:selected {{ background:{tint}; color:#3e7bfa; }}
+    QMenu {{ background:{card}; border:1px solid {line}; padding:5px; }}
+    QMenu::item {{ padding:8px 24px 8px 14px; border-radius:5px; }}
+    QMenu::item:selected {{ background:{tint}; }}
+    QMenu::item:disabled {{ color:{muted}; }}
+    QMenu::separator {{ height:1px; background:{line}; margin:4px 8px; }}
     QToolTip {{ background:{card}; color:{text}; border:1px solid {line}; }}
     """
 

@@ -9,6 +9,7 @@ from .qt_common import Tasks,stylesheet,title,button
 from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
 from .device_activity import device_label
+from .branding import app_icon,set_windows_app_id
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 
 ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Imported":"↓","Albums":"▤","Screenshots":"▣",
@@ -63,6 +64,10 @@ class Window(QMainWindow):
         self.dark=self.prefs.value("dark",True,type=bool)
         self.app.setStyleSheet(stylesheet(self.dark))
         self.setWindowTitle("PhotoSync "+cli.VERSION)
+        icon=app_icon()
+        if not icon.isNull():
+            app.setWindowIcon(icon)
+            self.setWindowIcon(icon)
         self.resize(1260,820)
         self.setMinimumSize(920,620)
         self.busy=False
@@ -84,9 +89,14 @@ class Window(QMainWindow):
         side=QVBoxLayout(self.sidebar)
         side.setContentsMargins(12,15,12,14)
         side.setSpacing(4)
+        brand_row=QHBoxLayout()
+        logo=QLabel()
+        logo.setPixmap(icon.pixmap(36,36))
+        logo.setFixedSize(40,40)
+        brand_row.addWidget(logo)
         brand=title("PhotoSync")
-        brand.setContentsMargins(12,4,0,9)
-        side.addWidget(brand)
+        brand_row.addWidget(brand,1)
+        side.addLayout(brand_row)
         side.addWidget(title("  Your shared library","Muted"))
         self.nav={}
         self.navgroup=QButtonGroup(self)
@@ -580,6 +590,7 @@ class Window(QMainWindow):
         event.accept()
 
 def launch(cli):
+    set_windows_app_id()
     app=QApplication.instance() or QApplication([])
     app.setApplicationName("PhotoSync")
     app.setStyle("Fusion")
