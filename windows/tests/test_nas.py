@@ -147,6 +147,44 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("pc"), {"upload": 1})
         self.assertEqual(self.sync("phone"), {"download": 1})
 
+    def test_nas_edit_after_scan_blocks_delete_and_overwrite(self):
+        self.write("phone", "a.jpg", b"original")
+        self.sync("phone")
+        root, st = self.dev("phone")
+        ts = st.target("nas")
+        n = self.nas(ts)
+        try:
+            n.list_all()
+            remote = "/photo/PhotoSync/a.jpg"
+            F.FILES[remote]["data"] = b"changed!"  # preserve size AND mtime
+            with self.assertRaisesRegex(N.NasError, "changed since scan"):
+                n.trash("a.jpg")
+            self.assertEqual(F.FILES[remote]["data"], b"changed!")
+            self.assertNotIn("a.jpg", n._tomb or {})
+            # A second stale client cannot overwrite the edited file either.
+            F.FILES[remote]["data"] = b"original"
+            n.list_all()
+            F.FILES[remote]["data"] = b"another!"
+            with self.assertRaisesRegex(N.NasError, "changed since scan"):
+                n.upload(os.path.join(root, "a.jpg"), "a.jpg", 0)
+            self.assertEqual(F.FILES[remote]["data"], b"another!")
+        finally:
+            n.logout()
+
+    def test_simultaneous_new_upload_does_not_overwrite(self):
+        self.write("phone", "a.jpg", b"phone")
+        self.write("pc", "a.jpg", b"computer")
+        p = self.nas()
+        q = self.nas()
+        try:
+            p.list_all(); q.list_all()
+            p.upload(os.path.join(self.dev("phone")[0], "a.jpg"), "a.jpg", 0)
+            with self.assertRaises(N.NasError):
+                q.upload(os.path.join(self.dev("pc")[0], "a.jpg"), "a.jpg", 0)
+            self.assertEqual(F.FILES["/photo/PhotoSync/a.jpg"]["data"], b"phone")
+        finally:
+            p.logout(); q.logout()
+
     def test_same_size_corrupt_upload_not_recorded_as_synced(self):
         self.write("phone", "DCIM/a.jpg", b"original")
         root, st = self.dev("phone")

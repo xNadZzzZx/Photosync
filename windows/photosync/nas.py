@@ -320,7 +320,36 @@ class Nas:
         d = self._call("SYNO.FileStation.List", "getinfo",
                        {"path": json.dumps([nas_path]), "additional": json.dumps(["size", "time"])})
         f = d["files"][0]
+        if f.get("error"):
+            code = f["error"]["code"]
+            raise NasError(f"NAS getinfo failed ({code})", code)
+        if f.get("isdir"):
+            raise NasError("Expected a file, found a folder: " + nas_path)
         return int(f["additional"]["size"]), int(f["additional"]["time"]["mtime"])
+
+    def assert_current(self, rel, expected):
+        """Verify remote bytes without trusting the shared index or local cache."""
+        absolute = self._abs(rel)
+        try:
+            before = self._info(absolute)
+        except NasError as e:
+            if e.code == 408 and expected is None:
+                return
+            if e.code == 408 and self.state:
+                self.state.forget_remote(rel)
+            raise
+        if expected is None:
+            raise NasError("NAS path appeared since scan: " + rel)
+        actual = self.md5_of(absolute)
+        after = self._info(absolute)
+        if before != after or len(actual) != 32:
+            raise NasError("NAS file changed during verification: " + rel)
+        if self.state:
+            self.state.cache_remote_md5(rel, *after, actual)
+        if expected.size != after[0] or int(expected.mtime) != after[1] or expected.md5 != actual:
+            self.entries[rel] = Entry("md5:" + actual, after[0], float(after[1]), absolute, md5=actual)
+            self._index_changed = True
+            raise NasError("NAS file changed since scan: " + rel)
 
     # ------------------------------------------------------------------ Remote interface
     def list_all(self) -> dict:
@@ -400,12 +429,15 @@ class Nas:
 
         if not unchanged():
             raise NasError(f"Local file changed while preparing upload: {rel}")
+        previous = self.entries.get(rel)
+        if previous is not None:
+            self.assert_current(rel, previous)
         # Invalidate the old fingerprint before writing. A failed transfer may have changed the NAS.
         if self.state:
             self.state.forget_remote(rel)
         self.entries.pop(rel, None)
         self._index_changed = True
-        self._raw_upload(local_path, nas_dir, name, mtime)
+        self._raw_upload(local_path, nas_dir, name, mtime, overwrite=previous is not None)
         nsize, nmtime = self._info(nas_path)
         if nsize != size:
             raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
@@ -420,8 +452,8 @@ class Nas:
         self._index_changed = True
         return e
 
-    def _raw_upload(self, local_path, nas_dir, name, mtime):
-        fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true"}
+    def _raw_upload(self, local_path, nas_dir, name, mtime, overwrite=True):
+        fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true" if overwrite else "false"}
         if mtime:
             fields["mtime"] = str(int(mtime * 1000))
         form = self._form("SYNO.FileStation.Upload", "upload", {})
@@ -451,7 +483,7 @@ class Nas:
             code = res.get("error", {}).get("code")
             if code in SESSION_LOST:
                 self._login()
-                return self._raw_upload(local_path, nas_dir, name, mtime)
+                return self._raw_upload(local_path, nas_dir, name, mtime, overwrite=overwrite)
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
 
     # ------------------------------------------------------------------ shared fingerprint list
@@ -488,7 +520,7 @@ class Nas:
 
     def save_index(self):
         """Writes the fingerprint list so a new device needn't ask the NAS for every MD5."""
-        if not self._index_changed or not self.entries:
+        if not self._index_changed:
             return
         files = {rel: [str(e.size), str(int(e.mtime)), e.md5] for rel, e in self.entries.items() if e.md5}
         deleted = dict(self._read_index().get("deleted", {}) or {})     # keep other devices' notes
@@ -534,13 +566,15 @@ class Nas:
             self._index_changed = True
 
     def trash(self, rel):
-        e = self.entries.pop(rel)
-        self._index_changed = True
+        e = self.entries[rel]
         if self._tomb is None:
             self._load_index()
-        if e.md5:                       # remember it, so a newly added device doesn't upload it again
-            self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
+        self.assert_current(rel, e)
         self._task("SYNO.FileStation.Delete", {"path": json.dumps([e.id]), "recursive": "false"})
+        del self.entries[rel]
+        self._index_changed = True
+        if e.md5:                       # record only a successful deletion
+            self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
         if self.state:
             self.state.forget_remote(rel)
 
@@ -550,6 +584,10 @@ class Nas:
         src_dir, src_name = e.id.rsplit("/", 1)
         dst_path = self._abs(dst)
         dst_dir, dst_name = dst_path.rsplit("/", 1)
+        if dst in self.entries:
+            raise NasError("NAS move destination already existed: " + dst)
+        self.assert_current(dst, None)
+        self.assert_current(src, e)
         cur = e.id
         if dst_dir != src_dir:
             self._mkdirs(dst_dir)
@@ -557,6 +595,7 @@ class Nas:
                                                       "overwrite": "false", "remove_src": "true"})
             cur = f"{dst_dir}/{src_name}"
         if dst_name != src_name:
+            self.assert_current(dst, None)
             self._call("SYNO.FileStation.Rename", "rename", {"path": json.dumps([cur]), "name": json.dumps([dst_name])})
         size, mtime = self._info(dst_path)
         if self.state:

@@ -137,7 +137,7 @@ public class SyncSimulation {
 
         pc.write("c.jpg", "pc edit"); phone.write("c.jpg", "phone edit");
         pc.sync(); phone.sync(); pc.sync();
-        check(phone.files().contains("c (conflict phone 20261127-1100).jpg") && pc.files().equals(phone.files()), "edit on both keeps both copies");
+        check(phone.files().stream().anyMatch(p -> p.startsWith("c (conflict phone 20261127-1100-") && p.endsWith(".jpg")) && pc.files().equals(phone.files()), "edit on both keeps both copies");
 
         u = drive.uploads; dl = drive.downloads;
         new File(phone.root, "Album").mkdirs();
@@ -213,6 +213,26 @@ public class SyncSimulation {
                 && reader.files().equals(Collections.singleton("a.jpg")),
                 "successful retry atomically replaces original");
         LocalFolder staged = new LocalFolder(reader.root, reader.trash, reader.st, null);
+        staged.scan();
+        long oldTime = original.lastModified();
+        Files.write(original.toPath(), "new versioN".getBytes());
+        original.setLastModified(oldTime);
+        boolean stale = false;
+        try { staged.trash("a.jpg"); } catch (IOException e) { stale = true; }
+        check(stale && original.isFile()
+                && new String(Files.readAllBytes(original.toPath())).equals("new versioN"),
+                "same-size local edit after scan is not deleted");
+        staged.scan();
+        File transfer = staged.tempFile("a.jpg");
+        Files.write(transfer.toPath(), "replacement".getBytes());
+        String[] transferHash = LocalFolder.hash(transfer);
+        Files.write(original.toPath(), "local edit!".getBytes());
+        stale = false;
+        try { staged.finishDownload(transfer, "a.jpg", new Sync.Entry(transferHash[0], transfer.length(), 1, null, transferHash[1])); }
+        catch (IOException e) { stale = true; }
+        check(stale && new String(Files.readAllBytes(original.toPath())).equals("local edit!"),
+                "local edit during download is not overwritten");
+        transfer.delete();
         File first = staged.tempFile("a.jpg"), second = staged.tempFile("a.jpg");
         check(!first.equals(second) && first.getParentFile().equals(original.getParentFile())
                 && LocalFolder.skipped(first.getName()) && LocalFolder.skipped(second.getName()),

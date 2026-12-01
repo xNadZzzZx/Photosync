@@ -280,6 +280,32 @@ class SyncTests(unittest.TestCase):
         self.phone.sync()
         self.assertEqual(self.drive.files, {"a.jpg": b"photochanged"})
 
+    def test_same_size_edit_after_scan_is_not_deleted(self):
+        self.phone.write("a.jpg", b"original")
+        self.both()
+        local = LocalFS(self.phone.root, self.phone.db)
+        local.scan()
+        path = local.abspath("a.jpg")
+        before = os.stat(path)
+        with open(path, "wb") as f:
+            f.write(b"changed!")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaisesRegex(OSError, "changed since scan"):
+            local.trash("a.jpg")
+        self.assertEqual(self.phone.read("a.jpg"), b"changed!")
+
+    def test_new_file_during_download_is_not_overwritten(self):
+        self.pc.write("a.jpg", b"remote")
+        self.pc.sync()
+        local = LocalFS(self.phone.root, self.phone.db)
+        L = local.scan()
+        R = self.drive.list_all()
+        actions = plan(L, R, self.phone.state.all(), self.phone.state.md5s())
+        self.phone.write("a.jpg", b"created while syncing")
+        self.assertEqual(execute(actions, local, self.drive, self.phone.state, "phone", "x", lambda _: None), {"errors": 1})
+        self.assertEqual(self.phone.read("a.jpg"), b"created while syncing")
+        self.assertNotIn("a.jpg", self.phone.state.all())
+
     def test_mass_delete_is_blocked(self):
         for i in range(40):
             self.phone.write(f"{i}.jpg", str(i).encode())

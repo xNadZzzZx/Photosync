@@ -30,22 +30,43 @@ public class SyncWorker extends Worker {
     static final String PERIODIC = "photosync-periodic", NOW = "photosync-now", AUTO = "photosync-auto",
             WATCH = "photosync-watch", KEY_DRY = "dry_run";
     static final String CHANNEL = "sync";
+    static final String PROMINENT_CHANNEL = "sync-progress-prominent";
+    static final String REVIEW_CHANNEL = "sync-review";
+    static final String PROGRESS_ACTIVE = "notification_progress_active";
+    static final String PROGRESS_DISMISSED = "notification_progress_dismissed";
+    private String progressRun = "", progressChannel = CHANNEL;
+    private long progressStarted;
+
+    static String progressChannel(Context c) {
+        return prefs(c).getBoolean("prominent_sync_notification", false) ? PROMINENT_CHANNEL : CHANNEL;
+    }
+
+    private static int reviewId(String name) {
+        return 200 + Arrays.asList(DELETE_TARGETS).indexOf(name);
+    }
     static final String KEY_DELETE_TARGET = "delete_target", KEY_DELETE_TOKEN = "delete_token",
             KEY_DELETE_TIME = "delete_approved_at";
-    static final String[] DELETE_TARGETS = {"google", "nas", "drivefiles", "nasfiles"};
+    public static final String[] DELETE_TARGETS = {"google", "nas", "drivefiles", "nasfiles"};
     private static final long APPROVAL_MAX_AGE = 15 * 60_000L;
 
-    static String pendingToken(Context c, String name) {
+    public static String pendingToken(Context c, String name) {
         return prefs(c).getString("delete_pending_token_" + name, "");
     }
 
-    static String pendingSummary(Context c, String name) {
+    public static String pendingSummary(Context c, String name) {
         return prefs(c).getString("delete_pending_summary_" + name, "");
+    }
+
+    public static boolean hasPendingDeletes(Context c) {
+        for (String name : DELETE_TARGETS) if (!pendingToken(c, name).isEmpty()) return true;
+        return false;
     }
 
     private static void clearPending(Context c, String name) {
         prefs(c).edit().remove("delete_pending_token_" + name).remove("delete_pending_summary_" + name)
-                .remove("allow_mass_delete_once_" + name).apply();  // ignore legacy broad approvals
+                .remove("allow_mass_delete_once_" + name)
+                .remove("delete_notified_token_" + name).apply();  // ignore legacy broad approvals
+        c.getSystemService(NotificationManager.class).cancel(reviewId(name));
     }
 
     private static void rememberPending(Context c, String name, String label, String token,
@@ -161,7 +182,8 @@ public class SyncWorker extends Worker {
                 .setInputData(input)
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build();
-        WorkManager.getInstance(c).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, r);
+        String target = input.getString(KEY_DELETE_TARGET);
+        WorkManager.getInstance(c).enqueueUniqueWork(target == null ? NOW : NOW + "-approval-" + target, ExistingWorkPolicy.KEEP, r);
     }
 
     private boolean approved(Context c, String name, String token) {
@@ -186,13 +208,17 @@ public class SyncWorker extends Worker {
     // ------------------------------------------------------------------ work
     @NonNull @Override public Result doWork() {
         Context c = getApplicationContext();
-        if (!LOCK.tryLock()) return Result.success();   // a sync is already running
+        if (!LOCK.tryLock()) return getInputData().getString(KEY_DELETE_TARGET) != null ? Result.retry() : Result.success();   // a sync is already running
         try {
             if (!Environment.isExternalStorageManager()) {
                 status(c, "Needs \"All files access\" - open Sync settings");
                 return Result.success();
             }
             boolean dry = getInputData().getBoolean(KEY_DRY, false);
+            progressRun = UUID.randomUUID().toString();
+            progressStarted = System.currentTimeMillis();
+            progressChannel = progressChannel(c); // keep a stable channel for this run
+            prefs(c).edit().putString(PROGRESS_ACTIVE, progressRun).remove(PROGRESS_DISMISSED).apply();
             try { setForegroundAsync(foregroundInfo(c)).get(); } catch (Exception ignored) { /* runs anyway */ }
             status(c, "Syncing...");
 
@@ -247,6 +273,8 @@ public class SyncWorker extends Worker {
                     : "Nothing to sync with - turn on Google Drive or the NAS");
             return Result.success();
         } finally {
+            if (!progressRun.isEmpty() && progressRun.equals(prefs(c).getString(PROGRESS_ACTIVE, "")))
+                prefs(c).edit().remove(PROGRESS_ACTIVE).remove(PROGRESS_DISMISSED).apply();
             LOCK.unlock();
             watch(c);                                   // keep watching for new photos
         }
@@ -352,7 +380,7 @@ public class SyncWorker extends Worker {
                     + ": " + describe(counts, label);
         } catch (Sync.MassDeleteException e) {
             log(c, label + ": " + e.getMessage());
-            notifyUser(c, "PhotoSync paused (" + label + ")", e.getMessage());
+            notifyUser(c, name, "PhotoSync paused (" + label + ")", e.getMessage());
             return label + ": paused - " + e.getMessage();
         } catch (NasClient.NeedOtpException e) {
             return label + ": needs a 2-step code - open Sync settings and tap Connect";
@@ -568,6 +596,14 @@ public class SyncWorker extends Worker {
     public static void ensureChannel(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Photo sync", NotificationManager.IMPORTANCE_LOW));
+        // Explicit opt-in; don't change the user's existing channel settings.
+        NotificationChannel prominent = new NotificationChannel(PROMINENT_CHANNEL, "Prominent sync progress", NotificationManager.IMPORTANCE_DEFAULT);
+        prominent.setDescription("Live progress while photos or files synchronize; Android determines notification ordering.");
+        prominent.setSound(null, null);
+        prominent.enableVibration(false);
+        prominent.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        nm.createNotificationChannel(prominent);
+        nm.createNotificationChannel(new NotificationChannel(REVIEW_CHANNEL, "Deletion approval required", NotificationManager.IMPORTANCE_HIGH));
     }
 
     /** {upload=3, delete_remote=9} -> "3 uploaded, 9 deleted on the NAS (in its Recycle Bin)" */
@@ -601,32 +637,68 @@ public class SyncWorker extends Worker {
         if (!text.isEmpty() && done > 0 && done < total && now - lastProgress < 500) return;
         lastProgress = now;
         prefs(c).edit().putString("progress", text).putLong("progress_at", now).apply();
-        if (text.isEmpty()) return;
-        ensureChannel(c);
-        Notification.Builder nb = new Notification.Builder(c, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("PhotoSync").setContentText(text)
-                .setOnlyAlertOnce(true).setOngoing(true);
-        if (total > 0) nb.setProgress(total, done, false);
-        try { setForegroundAsync(new ForegroundInfo(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)); }
+        // A deliberate swipe must not be undone by the next progress tick.
+        // On Android versions that don't allow dismissing an ongoing foreground
+        // service notification, it remains until WorkManager completes the run.
+        if (text.isEmpty() || progressRun.isEmpty()
+                || progressRun.equals(prefs(c).getString(PROGRESS_DISMISSED, ""))) return;
+        try { setForegroundAsync(buildProgress(c, text, done, total)); }
         catch (Exception ignored) {}
     }
 
-    private static ForegroundInfo foregroundInfo(Context c) {
+    private ForegroundInfo foregroundInfo(Context c) {
         ensureChannel(c);
-        Notification n = new Notification.Builder(c, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("PhotoSync").setContentText("Syncing photos")
-                .setOngoing(true).build();
-        return new ForegroundInfo(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        return buildProgress(c, "Checking photos and files…", 0, 0);
     }
 
-    private static void notifyUser(Context c, String title, String text) {
+    private ForegroundInfo buildProgress(Context c, String text, int done, int total) {
+        android.content.Intent openIntent = new android.content.Intent(c, SyncSettingsActivity.class);
+        android.app.PendingIntent open = android.app.PendingIntent.getActivity(c, 202, openIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.content.Intent dismissIntent = new android.content.Intent(c, SyncNotificationReceiver.class)
+                .setAction(SyncNotificationReceiver.ACTION_DISMISS)
+                .setData(android.net.Uri.parse("photosync://sync-progress/" + progressRun))
+                .putExtra("run", progressRun);
+        android.app.PendingIntent dismiss = android.app.PendingIntent.getBroadcast(c, 203, dismissIntent,
+                android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder nb = new Notification.Builder(c, progressChannel)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("PhotoSync · FoneSync").setContentText(text)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(open).setDeleteIntent(dismiss)
+                .setWhen(progressStarted).setShowWhen(true)
+                .setOnlyAlertOnce(true).setOngoing(true);
+        if (Build.VERSION.SDK_INT >= 31)
+            nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (total > 0) nb.setProgress(total, Math.min(done, total), false);
+        else nb.setProgress(0, 0, true);
+        return new ForegroundInfo(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+    }
+
+    private static void notifyUser(Context c, String name, String title, String text) {
         ensureChannel(c);
-        Notification n = new Notification.Builder(c, CHANNEL)
+        String token = pendingToken(c, name), key = "delete_notified_token_" + name;
+        // The same paused plan is seen every scheduled run. Post it only once;
+        // if the user swipes it away, the in-app banner still provides review.
+        if (token.isEmpty() || token.equals(prefs(c).getString(key, ""))) return;
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (!nm.areNotificationsEnabled() || nm.getNotificationChannel(REVIEW_CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return;
+        android.content.Intent intent = new android.content.Intent(c, SyncSettingsActivity.class)
+                .putExtra("review_deletes", true);
+        android.app.PendingIntent open = android.app.PendingIntent.getActivity(c, reviewId(name), intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(c, REVIEW_CHANNEL)
+                .setContentIntent(open).setAutoCancel(false).setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_ERROR).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
                 .setContentTitle(title).setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text)).build();
-        try { c.getSystemService(NotificationManager.class).notify(2, n); } catch (SecurityException ignored) {}
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Review deletions", open).build()).build();
+        try {
+            nm.notify(reviewId(name), n);
+            prefs(c).edit().putString(key, token).apply();
+            nm.cancel(2); // retire the previous single shared warning after posting this target's alert
+        } catch (SecurityException ignored) {}
     }
 }
