@@ -60,7 +60,7 @@ from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
 from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
-from photosync import secret  # noqa: E402
+from photosync import secret, album_styles  # noqa: E402
 from photosync.version import VERSION  # noqa: E402
 
 DEFAULT_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
@@ -523,6 +523,11 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         raise problem
                     counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
                                      time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"))
+                    if name == "nas" and not counts.get("errors"):
+                        try:
+                            album_styles.sync_styles(sys.modules[__name__], cfg, remote)
+                        except Exception as e:
+                            log.warning("[%s] Album appearance sync unavailable: %s", label, e)
                     if work:
                         log.info(f"[{label}] sync finished in {time.time() - t0:.0f}s: " + ", ".join(
                             f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))

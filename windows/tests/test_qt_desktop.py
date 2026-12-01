@@ -27,6 +27,7 @@ from photosync.desktop_settings import suggested_data_dir,validate_storage
 from photosync.qt_desktop import Window, deletion_confirmation
 from photosync.deletion_review import deletion_review, preview_action
 from photosync.qt_gallery import Viewer
+from photosync.qt_media_details import MediaDetailsDialog
 from photosync.gallery_model import scan_library
 from photosync.photo_actions import trash_photo
 
@@ -127,6 +128,18 @@ class DesktopTest(unittest.TestCase):
                 menu=g.context_menu(item)
                 actions={a.text():a for a in menu.actions() if not a.isSeparator()}
                 self.assertIn("Delete to recycle bin…",actions)
+                with patch("photosync.qt_gallery.show_media_details") as show:
+                    actions["Details"].trigger()
+                    show.assert_called_once_with(g,g.source,item)
+                details=MediaDetailsDialog(g,g.source,item)
+                details.show()
+                try:
+                    self.wait_for(lambda:details.copy.isEnabled())
+                    self.assertIn("Resolution:",details.body.toPlainText())
+                    self.assertIn("Date taken (EXIF):",details.body.toPlainText())
+                finally:
+                    details.reject()
+                    details.deleteLater()
                 actions["Add to favourites"].trigger()
                 self.assertIn(item.relative,g.favourites)
                 menu.deleteLater()
@@ -175,10 +188,11 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual([x.name for x in window.gallery.visible],["external.jpg"])
                 self.assertFalse(window.gallery.sort.isEnabled())
                 window.navigate("Albums")
-                window.gallery.make_album("Holiday")
+                window.gallery.make_album("Holiday",{"color":"#3E63DD","emoji":"🏖️","cover":""})
                 self.wait_for(lambda:not window.busy and window.gallery.album=="Pictures/Holiday" and window.gallery.scan is None)
                 self.assertTrue((photos/"Pictures"/"Holiday").is_dir())
                 self.assertEqual(window.gallery.destination_album(),"Pictures/Holiday")
+                self.assertEqual(window.gallery.album_styles["Pictures/Holiday"]["color"],"#3E63DD")
                 source2=Path(tmp)/"IMG_20100101.jpg"
                 Image.new("RGB",(320,200),"green").save(source2)
                 mime2=QMimeData()
@@ -192,6 +206,12 @@ class DesktopTest(unittest.TestCase):
                 self.wait_for(lambda:not window.busy and len(window.gallery.items)==3)
                 self.assertEqual((photos/"Pictures"/"Holiday"/source2.name).read_bytes(),source2.read_bytes())
                 self.assertEqual([x.name for x in window.gallery.visible],[source2.name])
+                window.gallery.use_as_cover(window.gallery.visible[0])
+                self.wait_for(lambda:not window.busy and window.gallery.album_styles["Pictures/Holiday"]["cover"]==source2.name)
+                window.navigate("Albums")
+                self.wait_for(lambda:window.gallery.scan is None)
+                tile=next(x for x in window.gallery.content.findChildren(QPushButton) if x.toolTip()=="Pictures/Holiday")
+                self.assertIn("#3E63DD",tile.styleSheet())
                 window.navigate("Imported")
                 self.assertEqual([x.name for x in window.gallery.visible],[source2.name,"external.jpg"])
                 self.assertEqual(window.gallery.destination_album(),"DCIM/Camera")

@@ -173,7 +173,7 @@ def new_album_path(name):
     return "Pictures/" + name
 
 
-def create_album(cli, source_root, name):
+def create_album(cli, source_root, name, style=None):
     """Create (or open) a real folder under the existing Pictures root."""
     album = new_album_path(name)
     with cli.Lock() as lock:
@@ -181,6 +181,9 @@ def create_album(cli, source_root, name):
             raise OSError("Synchronization is running. Try again when this pass finishes.")
         root = _configured_root(cli, source_root)
         _destination(root, album)
+        if style and any(style.values()):
+            from .album_styles import save_locked
+            save_locked(cli, cli.load_config(), album, style)
     return album
 
 

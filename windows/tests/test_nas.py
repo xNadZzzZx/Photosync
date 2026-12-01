@@ -114,6 +114,24 @@ class NasTests(unittest.TestCase):
         finally:
             receiver.logout()
 
+    def test_album_appearance_metadata_does_not_enter_file_plan(self):
+        from photosync.album_styles import winners
+        self.write("pc","Pictures/Holiday/beach.jpg",b"photo")
+        self.sync("pc")
+        n=self.nas().connect()
+        try:
+            self.assertEqual(n.read_album_style_records(),{})
+            record={"v":1,"id":"1"*32,"styles":{"Pictures/Holiday":{
+                "rev":1700000000000,"color":"#3E63DD","emoji":"🏖️","cover":"beach.jpg"}}}
+            n.write_album_style_record(record)
+            self.assertEqual(n.read_album_style_records(),{"1"*32:record})
+            self.assertEqual(winners(n.read_album_style_records())["Pictures/Holiday"]["cover"],"beach.jpg")
+            self.assertEqual(set(n.list_all()),{"Pictures/Holiday/beach.jpg"})
+        finally:
+            n.logout()
+        self.sync("phone")
+        self.assertEqual(self.files("phone"),{"Pictures/Holiday/beach.jpg"})
+
     def test_quickconnect_used_when_home_address_unreachable(self):
         n = self.nas().connect()
         self.assertEqual(n.via, f"http://127.0.0.1:{self.port}")       # the direct address QuickConnect gave
