@@ -1,4 +1,5 @@
 """Model and headless Qt desktop smoke tests, with no remote sync or sign-in."""
+import faulthandler
 import importlib
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+faulthandler.enable()
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
 from PySide6.QtWidgets import QApplication
@@ -31,6 +33,7 @@ class DesktopTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app=QApplication.instance() or QApplication([])
         cls.app.setStyle("Fusion")
+        cls.app.setQuitOnLastWindowClosed(False)
 
     def wait_for(self,condition):
         deadline=time.monotonic()+10
@@ -39,7 +42,7 @@ class DesktopTest(unittest.TestCase):
             time.sleep(.025)
         self.assertTrue(condition())
 
-    def test_deletion_confirmation_requires_acknowledgment(self):
+    def test_z_deletion_confirmation_requires_acknowledgment(self):
         actions=[Action("delete_local","DCIM/a.jpg"), Action("delete_local","DCIM/b.jpg"),
                  Action("delete_remote","Pictures/c.jpg")]
         review=deletion_review("NAS","nas","exact-token",actions,502)
@@ -76,6 +79,7 @@ class DesktopTest(unittest.TestCase):
             Image.new("RGB",(240,160),"blue").save(photos/"DCIM"/"Camera"/"phone.jpg")
             (files/"Documents"/"Projects"/"note.txt").write_text("Hello from the phone",encoding="utf-8")
             (files/"Cars"/"expenses.csv").write_text("Item,Cost\nFuel,12",encoding="utf-8")
+            print("  Qt smoke test: create PDF",flush=True)
             writer=QPdfWriter(str(files/"Documents"/"report.pdf"))
             painter=QPainter(writer)
             painter.drawText(100,100,"A test PDF")
@@ -92,6 +96,7 @@ class DesktopTest(unittest.TestCase):
                        google_enabled=False,nas_enabled=True,nas_quickconnect_id="test",
                        nas_user="test",nas_folder="/PhotoSync",files_nas_folder="/FoneSync")
             cli.save_config(cfg)
+            print("  Qt smoke test: construct main window",flush=True)
             window=Window(cli,self.app)
             window.show()
             try:
@@ -102,6 +107,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertFalse(window.gallery.sort.isEnabled())
                 window.navigate("Pictures")
                 self.wait_for(lambda:len(window.gallery.cache)>0)
+                print("  Qt smoke test: open viewer",flush=True)
                 viewer=Viewer(window.gallery,window.gallery.items,0)
                 viewer.show()
                 try:
@@ -120,6 +126,7 @@ class DesktopTest(unittest.TestCase):
                 finally:
                     viewer.reject()
                     viewer.deleteLater()
+                print("  Qt smoke test: FoneSync selection and preview",flush=True)
                 window.navigate("FoneSync")
                 self.wait_for(lambda:window.files.model.rowCount()==3)
                 f=window.files
@@ -151,6 +158,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(window.files.model.rowCount(),1)
                 window.files.table.setCurrentIndex(window.files.model.index(0,0))
                 self.wait_for(lambda:"Hello from the phone" in window.files.preview_text.toPlainText())
+                print("  Qt smoke test: settings navigation",flush=True)
                 window.navigate("Settings")
                 gate=threading.Event()
                 try:

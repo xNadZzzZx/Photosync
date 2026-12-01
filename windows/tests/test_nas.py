@@ -180,6 +180,28 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("pc"), {"upload": 1})
         self.assertEqual(self.sync("phone"), {"download": 1})
 
+    def test_existing_nas_folder_with_trailing_space_is_preserved(self):
+        rel = "Download/Brazil, Sao Paulo - Parque Ibirapeura park /photo.jpg"
+        full = "/photo/PhotoSync/" + rel
+        if os.name == "nt":
+            # The NAS can contain names normal Windows APIs cannot represent.
+            F._mkdirs(full.rsplit("/", 1)[0])
+            F.FILES[full] = {"data": b"original", "mtime": 1700000000}
+            n = self.nas()
+            try:
+                with self.assertRaisesRegex(ValueError, "Windows cannot safely preserve"):
+                    n.list_all()
+                self.assertEqual(F.FILES[full]["data"], b"original")
+            finally:
+                n.logout()
+            return
+        self.write("phone", rel, b"original")
+        self.assertEqual(self.sync("phone"), {"upload": 1})
+        self.assertIn(full, F.FILES)
+        self.assertEqual(self.sync("tablet"), {"download": 1})
+        self.assertEqual(self.files("tablet"), {rel})
+        self.assertEqual(self.sync("tablet"), {})
+
     def test_nas_edit_after_scan_blocks_delete_and_overwrite(self):
         self.write("phone", "a.jpg", b"original")
         self.sync("phone")

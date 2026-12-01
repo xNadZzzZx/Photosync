@@ -35,6 +35,10 @@ class PhotoCanvas(QGraphicsView):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.fit_mode=True
         self.fit_scale=1.0
+        self.fit_timer=QTimer(self)
+        self.fit_timer.setSingleShot(True)
+        self.fit_timer.timeout.connect(self.refit_if_needed)
+        self.fitting=False
 
     def clear(self,message=""):
         self.photo.setPixmap(QPixmap())
@@ -53,20 +57,28 @@ class PhotoCanvas(QGraphicsView):
         if reset:
             self.fit_photo()
 
+    def refit_if_needed(self):
+        if self.fit_mode:
+            self.fit_photo()
+
     def fit_photo(self):
-        if self.photo.pixmap().isNull():
+        if self.photo.pixmap().isNull() or self.fitting:
             return
-        self.fit_mode=True
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.resetTransform()
-        self.fitInView(self.photo,Qt.AspectRatioMode.KeepAspectRatio)
-        # Do not enlarge small images by default.
-        if self.transform().m11()>1:
+        self.fitting=True
+        try:
+            self.fit_mode=True
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.resetTransform()
-        self.fit_scale=self.transform().m11()
-        self.centerOn(self.photo)
-        self.zoom_changed.emit(round(100*self.fit_scale))
+            self.fitInView(self.photo,Qt.AspectRatioMode.KeepAspectRatio)
+            # Do not enlarge small images by default.
+            if self.transform().m11()>1:
+                self.resetTransform()
+            self.fit_scale=self.transform().m11()
+            self.centerOn(self.photo)
+            self.zoom_changed.emit(round(100*self.fit_scale))
+        finally:
+            self.fitting=False
 
     def zoom(self,factor):
         if self.photo.pixmap().isNull():
@@ -99,8 +111,8 @@ class PhotoCanvas(QGraphicsView):
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        if hasattr(self,"fit_mode") and self.fit_mode:
-            self.fit_photo()
+        if hasattr(self,"fit_timer") and self.fit_mode and not self.fitting:
+            self.fit_timer.start(0)
 
 
 class Viewer(QDialog):

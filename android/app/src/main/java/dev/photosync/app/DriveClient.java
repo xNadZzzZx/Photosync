@@ -167,8 +167,8 @@ public class DriveClient implements Sync.Remote {
             String dir = stack.pop();
             for (JSONObject f : children(folders.get(dir))) {
                 String name = f.optString("name");
-                if (FOLDER.equals(f.optString("mimeType")) || f.has("md5Checksum")) SafePaths.segment(name);
-                String rel = dir.isEmpty() ? name : dir + "/" + name;
+                if (!FOLDER.equals(f.optString("mimeType")) && !f.has("md5Checksum")) continue;
+                String rel = SafePaths.child(dir, name);
                 if (FOLDER.equals(f.optString("mimeType"))) { folders.put(rel, f.optString("id")); stack.push(rel); }
                 else if (f.has("md5Checksum") && !name.startsWith(".")) {
                     Sync.Entry e = toEntry(f);

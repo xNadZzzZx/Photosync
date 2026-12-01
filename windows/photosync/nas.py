@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 
 from .engine import Entry
-from .safe_paths import relative, segment
+from .safe_paths import relative, segment, child
 from .device_activity import DIRECTORY, valid_id, clean_record, source_for
 
 QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
@@ -375,10 +375,10 @@ class Nas:
         while stack:
             rel_dir = stack.pop()
             for f in self._list_dir(self._abs(rel_dir)):
-                name = segment(f["name"])
+                name = f["name"]
+                rel = child(rel_dir, name)
                 if name.startswith(".") or name.startswith("#") or name == "@eaDir":
                     continue        # hidden files, #recycle, Synology thumbnails
-                rel = f"{rel_dir}/{name}" if rel_dir else name
                 if f.get("isdir"):
                     stack.append(rel)
                 else:
