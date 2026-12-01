@@ -9,6 +9,7 @@ import time
 import uuid
 
 from .engine import Entry, same_content
+from .safe_paths import relative, segment, redirected, safe_join
 
 SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", ".nomedia", "@eadir", "#recycle", "#snapshot"}  # + Synology's own
 TEMP_SUFFIX = ".photosync-part"
@@ -38,7 +39,7 @@ class LocalFS:
         self.entries: dict[str, Entry] = {}
 
     def abspath(self, rel: str) -> str:
-        return os.path.join(self.root, *rel.split("/"))
+        return safe_join(self.root, rel)
 
     def scan(self) -> dict:
         if not os.path.isdir(self.root):
@@ -51,20 +52,25 @@ class LocalFS:
 
         for dirpath, dirnames, filenames in os.walk(self.root, onerror=scan_error):
             dirnames[:] = [d for d in dirnames if not skipped(d)]
+            for d in dirnames:
+                segment(d)
+                if redirected(os.lstat(os.path.join(dirpath, d))):
+                    raise OSError(f"Incomplete local scan: redirected directory {d!r}")
             for name in filenames:
                 if skipped(name):
                     continue
+                segment(name)
                 full = os.path.join(dirpath, name)
                 rel = os.path.relpath(full, self.root).replace(os.sep, "/")
                 try:
-                    st = os.stat(full)
-                    if not stat.S_ISREG(st.st_mode):
+                    st = os.lstat(full)
+                    if redirected(st) or not stat.S_ISREG(st.st_mode):
                         raise OSError(f"Not a regular file: {full}")
                     hashes = self.state.cached_hash(rel, st.st_size, st.st_mtime_ns)
                     if hashes is None:
                         hashes = hash_file(full)
-                        after = os.stat(full)
-                        if (not stat.S_ISREG(after.st_mode)
+                        after = os.lstat(full)
+                        if (redirected(after) or not stat.S_ISREG(after.st_mode)
                                 or (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
                                 != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                             raise OSError(f"File changed while hashing: {full}")
@@ -92,13 +98,13 @@ class LocalFS:
             if expected is None:
                 return
             raise OSError("Local file disappeared since scan: " + rel)
-        if expected is None or not stat.S_ISREG(before.st_mode):
+        if expected is None or redirected(before) or not stat.S_ISREG(before.st_mode):
             raise OSError("Local path changed since scan: " + rel)
         sha, md5 = hash_file(path)
         after = os.lstat(path)
         def signature(s):
             return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
-        if not stat.S_ISREG(after.st_mode) or signature(before) != signature(after):
+        if redirected(after) or not stat.S_ISREG(after.st_mode) or signature(before) != signature(after):
             raise OSError("Local file changed during verification: " + rel)
         self.state.cache_hash(rel, after.st_size, after.st_mtime_ns, sha, md5)
         if sha != expected.hash or after.st_size != expected.size or after.st_mtime != expected.mtime:
@@ -155,7 +161,7 @@ class LocalFS:
         self.assert_current(rel)
         if not (sys.platform == "win32" and _recycle(p)):
             base = self.trash_dir or os.path.join(self.root, ".photosync-trash")
-            dest = os.path.join(base, time.strftime("%Y-%m-%d"), *rel.split("/"))
+            dest = safe_join(base, time.strftime("%Y-%m-%d") + "/" + rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             if os.path.lexists(dest):
                 dest = os.path.join(os.path.dirname(dest), uuid.uuid4().hex + "_" + os.path.basename(dest))

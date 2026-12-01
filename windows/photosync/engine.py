@@ -24,6 +24,7 @@ import posixpath
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+from .safe_paths import relative
 
 
 @dataclass
@@ -93,6 +94,9 @@ KINDS = (
 
 def plan(local: dict[str, Entry], remote: dict[str, Entry],
          state: dict[str, str], state_md5: Optional[dict] = None) -> list[Action]:
+    # Abort an unsafe inventory before reconciling or applying any deletion.
+    for path in set(local) | set(remote) | set(state):
+        relative(path)
     reconcile(local, remote, state, state_md5 or {})
     actions: list[Action] = []
     for p in sorted(set(local) | set(remote) | set(state)):
@@ -241,6 +245,9 @@ def execute(actions: list[Action], local, remote, state, device: str,
 
     for a in actions:
         try:
+            relative(a.path)
+            if a.dest is not None:
+                relative(a.dest)
             if a.kind == "record":
                 e = local.entry(a.path)
                 state.set(a.path, e.hash, e.md5)

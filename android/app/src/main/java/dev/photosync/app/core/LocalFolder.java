@@ -63,8 +63,10 @@ public class LocalFolder implements Sync.Local {
         for (File r : roots.values())     // e.g. SD card not mounted: never treat that as "everything deleted"
             if (!r.isDirectory()) throw new FileNotFoundException("Phone folder not found: " + r);
         entries.clear();
-        for (Map.Entry<String, File> r : roots.entrySet())
+        for (Map.Entry<String, File> r : roots.entrySet()) {
+            if (!r.getKey().isEmpty()) SafePaths.segment(r.getKey());
             walk(r.getValue(), r.getKey().isEmpty() ? "" : r.getKey() + "/");
+        }
         state.pruneCache(entries.keySet());
         state.commit();
         return new HashMap<>(entries);
@@ -76,15 +78,17 @@ public class LocalFolder implements Sync.Local {
         if (kids == null) throw new IOException("Incomplete local scan: cannot list " + dir);
         for (File f : kids) {
             if (skipped(f.getName())) continue;
+            SafePaths.segment(f.getName());
             String rel = prefix + f.getName();
-            BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+            BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (before.isSymbolicLink()) throw new IOException("Incomplete scan: symbolic link " + rel);
             if (before.isDirectory()) { walk(f, rel + "/"); continue; }
             if (!before.isRegularFile()) throw new IOException("Incomplete local scan: not a regular file: " + f);
             long size = before.size(), mt = before.lastModifiedTime().toMillis();
             String[] h = state.cachedHash(rel, size, mt);
             if (h == null) {
                 h = hash(f);
-                BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!after.isRegularFile() || after.size() != size
                         || !before.lastModifiedTime().equals(after.lastModifiedTime())
                         || !Objects.equals(before.fileKey(), after.fileKey()))
@@ -98,15 +102,17 @@ public class LocalFolder implements Sync.Local {
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
     @Override public File file(String path) {
-        if (roots.containsKey("")) return new File(roots.get(""), path);
+        SafePaths.relative(path);
+        if (roots.containsKey("")) return SafePaths.resolve(roots.get(""), path);
         int i = path.indexOf('/');
         File r = i > 0 ? roots.get(path.substring(0, i)) : null;
         if (r == null) throw new IllegalArgumentException("Not in a synced folder: " + path);
-        return new File(r, path.substring(i + 1));
+        return SafePaths.resolve(r, path.substring(i + 1));
     }
 
     /** True if a sync path belongs to one of these folders. */
     public boolean covers(String path) {
+        SafePaths.relative(path);
         if (roots.containsKey("")) return true;
         int i = path.indexOf('/');
         return i > 0 && roots.containsKey(path.substring(0, i));
@@ -182,7 +188,7 @@ public class LocalFolder implements Sync.Local {
     @Override public void trash(String path) throws IOException {
         File s = file(path);
         String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
-        File d = new File(new File(trashRoot, day), path);
+        File d = SafePaths.resolve(trashRoot, day + "/" + path);
         mkdirs(d.getParentFile());
         if (d.exists()) d = new File(d.getParentFile(), UUID.randomUUID() + "_" + d.getName());
         assertCurrent(path);

@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 import dev.photosync.app.core.Sync;
+import dev.photosync.app.core.SafePaths;
 
 /**
  * Synology NAS through the File Station Web API. Same behaviour as nas.py on Windows:
@@ -63,7 +64,7 @@ public class NasClient implements Sync.Remote {
         if (candidates.isEmpty() && qcId == null) throw new NasException("No NAS address set", 0);
         this.user = user; this.password = password; this.cache = cache;
         this.deviceId = deviceId; this.otp = otp;
-        this.folder = "/" + folder.replaceAll("^/+|/+$", "");
+        this.folder = "/" + SafePaths.relative(folder.replaceAll("^/+|/+$", ""));
     }
 
     private static String strip(String u) { return u.replaceAll("/+$", ""); }
@@ -344,7 +345,7 @@ public class NasClient implements Sync.Remote {
     private static String arr(String s) { return new JSONArray().put(s).toString(); }
 
     // ------------------------------------------------------------------ helpers
-    private String abs(String rel) { return rel.isEmpty() ? folder : folder + "/" + rel; }
+    private String abs(String rel) { return rel.isEmpty() ? folder : folder + "/" + SafePaths.relative(rel); }
 
     private void mkdirs(String dir) throws IOException {
         int i = dir.lastIndexOf('/');
@@ -472,6 +473,7 @@ public class NasClient implements Sync.Remote {
             String dir = stack.pop();
             for (JSONObject f : listDir(abs(dir))) {
                 String name = f.optString("name");
+                SafePaths.segment(name);
                 if (name.startsWith(".") || name.startsWith("#") || name.equals("@eaDir")) continue;
                 String rel = dir.isEmpty() ? name : dir + "/" + name;
                 if (f.optBoolean("isdir", false)) { stack.push(rel); continue; }
@@ -528,7 +530,8 @@ public class NasClient implements Sync.Remote {
         try {
             for (JSONObject f : listDir(folder)) {
                 String n = f.optString("name");
-                if (f.optBoolean("isdir", false) && !n.startsWith(".") && !n.startsWith("#") && !n.startsWith("@")) out.add(n);
+                if (f.optBoolean("isdir", false) && !n.startsWith(".") && !n.startsWith("#") && !n.startsWith("@"))
+                    out.add(SafePaths.segment(n));
             }
         } catch (NasException e) { if (e.code != 408) throw e; }
         return out;

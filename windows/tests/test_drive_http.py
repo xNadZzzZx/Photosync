@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -115,6 +116,15 @@ class DriveHttpTest(unittest.TestCase):
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         D.API = f"http://127.0.0.1:{PORT}/drive/v3"
         D.UPLOAD_API = f"http://127.0.0.1:{PORT}/upload/drive/v3"
+
+    def test_cloud_filename_with_separator_rejected(self):
+        client = D.Drive(FakeAuth(), "PhotoSync")
+        client.root_id = "ROOT"
+        bad = {"name": "folder/photo.jpg", "mimeType": "image/jpeg",
+               "md5Checksum": "abc", "id": "bad"}
+        with patch.object(client, "_children", return_value=[bad]):
+            with self.assertRaises(ValueError):
+                client.list_all()
 
     def test_round_trip(self):
         base = tempfile.mkdtemp()

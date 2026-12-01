@@ -22,6 +22,7 @@ import time
 from datetime import datetime
 
 from .engine import Entry
+from .safe_paths import relative, segment
 
 INDEX = ".photosync-index.json"
 
@@ -113,7 +114,7 @@ class Proton:
             return json.loads(out[start:]) if start >= 0 else []
 
     def _path(self, rel):
-        return self.folder + ("/" + rel if rel else "")
+        return self.folder + ("/" + relative(rel) if rel else "")
 
     def _list(self, rel_dir):
         return self._run("filesystem", "list", self._path(rel_dir)) or []
@@ -191,7 +192,10 @@ class Proton:
             d = stack.pop()
             for n in self._list(d):
                 name = (n.get("name") or {}).get("value")
-                if not name or name.startswith("."):
+                if not name:
+                    raise ValueError("Incomplete Proton listing: missing filename")
+                segment(name)
+                if name.startswith("."):
                     continue
                 rel = f"{d}/{name}" if d else name
                 if n.get("type") == "folder":
