@@ -65,7 +65,7 @@ def _destination(root, album):
     current = root
     parts = album.split("/")
     if parts[0] not in ("DCIM", "Pictures") and not os.path.isdir(safe_join(root, album)):
-        raise ValueError("Choose an existing synchronized album, or create one under Pictures.")
+        raise ValueError("Choose an existing synchronized album, or create one under DCIM.")
     for i, part in enumerate(parts):
         if os.path.lexists(os.path.join(current, ".nomedia")):
             raise OSError("This album is hidden by a .nomedia file.")
@@ -170,11 +170,11 @@ def new_album_path(name):
     segment(name)
     if private_name(name) or name.endswith((".", " ")):
         raise ValueError("Choose a public album name.")
-    return "Pictures/" + name
+    return "DCIM/" + name
 
 
 def create_album(cli, source_root, name, style=None):
-    """Create (or open) a real folder under the existing Pictures root."""
+    """Create (or open) a real folder under the existing DCIM root."""
     album = new_album_path(name)
     with cli.Lock() as lock:
         if lock is None:

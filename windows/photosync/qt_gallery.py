@@ -4,8 +4,8 @@ import os
 import sqlite3
 from collections import OrderedDict
 from datetime import datetime
-from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal
-from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence, QPainter
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal, QMimeData
+from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence, QPainter, QDrag
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QApplication,QMenu,QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
@@ -293,6 +293,39 @@ class Viewer(QDialog):
         self.tasks.close()
         super().done(result)
 
+def export_mime(path):
+    """File URL plus explicit Windows copy operation, never cut/move."""
+    mime=QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(path)])
+    mime.setData('application/x-qt-windows-mime;value="Preferred DropEffect"',b"\x01\x00\x00\x00")
+    return mime
+
+
+class MediaTile(QPushButton):
+    def __init__(self,text,gallery,item):
+        super().__init__(text)
+        self.gallery,self.item=gallery,item
+        self.press_pos=None
+
+    def mousePressEvent(self,event):
+        self.press_pos=event.position().toPoint() if event.button()==Qt.MouseButton.LeftButton else None
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self,event):
+        if (self.press_pos is not None and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.position().toPoint()-self.press_pos).manhattanLength()>=QApplication.startDragDistance()):
+            self.press_pos=None
+            self.setDown(False)
+            self.gallery.export_photo(self.item,self.icon().pixmap(96,96))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self,event):
+        self.press_pos=None
+        super().mouseReleaseEvent(event)
+
+
 class Gallery(QWidget):
     counts_changed=Signal(dict)
     PAGE=96
@@ -313,6 +346,8 @@ class Gallery(QWidget):
         self.active=False
         self.scan=None
         self.import_refresh_pending=False
+        self.dragging=False
+        self.drag_render_pending=False
         self.scan_tasks=Tasks(self,1)
         self.decode_tasks=Tasks(self,3)
         self.cache=OrderedDict()
@@ -422,6 +457,9 @@ class Gallery(QWidget):
         return import_album(self.album)
 
     def handle_import_drop(self,event,dropped,album=None):
+        if event.source() is self:
+            event.ignore()
+            return
         mime=event.mimeData()
         paths=[url.toLocalFile() for url in mime.urls() if url.isLocalFile()] if mime.hasUrls() else []
         if not paths or not any(is_media_path(p) for p in paths) or not (event.possibleActions() & Qt.DropAction.CopyAction):
@@ -613,6 +651,9 @@ class Gallery(QWidget):
             "Screenshots":sum("screenshot" in x.relative.casefold() for x in self.items)})
 
     def render(self):
+        if self.dragging:
+            self.drag_render_pending=True
+            return
         self.generation+=1
         token=self.generation
         for f in self.tile_jobs:
@@ -625,7 +666,7 @@ class Gallery(QWidget):
                 item.widget().deleteLater()
         self.heading.setText(self.album or self.section)
         try:
-            self.drop_hint.setText("Drop photos or videos here · copies to "+self.destination_album())
+            self.drop_hint.setText("Drop files here, or drag photos out to copy · imports to "+self.destination_album())
         except ValueError:
             self.drop_hint.setText("Choose a public DCIM or Pictures album to import.")
         self.sort.setEnabled(self.section not in ("Recently added","Imported"))
@@ -679,7 +720,8 @@ class Gallery(QWidget):
             tl=QVBoxLayout(tile)
             tl.setContentsMargins(0,0,0,0)
             tl.setSpacing(3)
-            b=QPushButton("Empty album" if item is None else "▶ Video" if item.video else item.name.rpartition(".")[2].upper())
+            caption_text="Empty album" if item is None else "▶ Video" if item.video else item.name.rpartition(".")[2].upper()
+            b=QPushButton(caption_text) if is_albums else MediaTile(caption_text,self,item)
             b.setObjectName("Tile")
             if is_albums and item is None and appearance.get("emoji"):
                 b.setText(appearance["emoji"]+"\nEmpty album")
@@ -687,7 +729,7 @@ class Gallery(QWidget):
             b.setIconSize(QSize(side-3,side-3))
             color=appearance.get("color","")
             if color:
-                b.setStyleSheet("QPushButton#Tile { border:3px solid "+color+"; border-radius:8px; padding:2px; }")
+                b.setStyleSheet("QPushButton#Tile { border:3px solid "+color+"; border-radius:12px; padding:2px; }")
                 b.setIconSize(QSize(max(1,side-10),max(1,side-10)))
             b.setToolTip(target if is_albums else item.relative)
             if is_albums:
@@ -856,6 +898,26 @@ class Gallery(QWidget):
             v=Viewer(self,[item],0)
             v.exec()
             v.deleteLater()
+
+    def export_photo(self,item,pixmap=None):
+        try:
+            path=checked_media(self.source,item)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        drag=QDrag(self)
+        drag.setMimeData(export_mime(path))
+        if pixmap is not None and not pixmap.isNull():
+            drag.setPixmap(pixmap)
+        self.dragging=True
+        try:
+            drag.exec(Qt.DropAction.CopyAction,Qt.DropAction.CopyAction)
+        finally:
+            self.dragging=False
+            if self.drag_render_pending:
+                self.drag_render_pending=False
+                self.schedule()
+            drag.deleteLater()
 
     def photo_details(self,item):
         show_media_details(self,self.source,item)

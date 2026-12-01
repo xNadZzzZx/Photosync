@@ -20,7 +20,7 @@ class AlbumAppearanceDialog(QDialog):
         layout=QVBoxLayout(self)
         form=QFormLayout()
         self.name=QLineEdit()
-        self.name.setPlaceholderText("Album name")
+        self.name.setPlaceholderText("Album name (under DCIM)")
         if creating:
             form.addRow("Name",self.name)
         else:

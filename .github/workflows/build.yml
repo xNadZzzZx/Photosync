@@ -62,6 +62,7 @@ jobs:
           python tests/test_photo_import.py
           python tests/test_album_styles.py
           python tests/test_media_details.py
+          python tests/test_activity_export.py
           python tests/test_qt_desktop.py
       - name: Build PhotoSync-x.y.z.exe
         shell: bash

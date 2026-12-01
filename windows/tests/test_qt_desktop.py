@@ -26,7 +26,8 @@ from photosync.state import State
 from photosync.desktop_settings import suggested_data_dir,validate_storage
 from photosync.qt_desktop import Window, deletion_confirmation
 from photosync.deletion_review import deletion_review, preview_action
-from photosync.qt_gallery import Viewer
+from photosync.qt_gallery import Viewer, MediaTile, export_mime
+from photosync.qt_common import decode_image, stylesheet
 from photosync.qt_media_details import MediaDetailsDialog
 from photosync.gallery_model import scan_library
 from photosync.photo_actions import trash_photo
@@ -55,15 +56,20 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("REMOVE FROM WINDOWS (2)",review.paths)
         self.assertIn("REMOVE FROM SYNOLOGY NAS (1)",review.paths)
         self.assertIn("Synology NAS",preview_action(actions[0],review.target))
+        self.app.setStyleSheet(stylesheet(True))
         box,confirm,ack=deletion_confirmation(None,review)
+        box.show()
+        self.app.processEvents()
         try:
             self.assertIn("3 file deletions",box.text())
             self.assertIn("Remove from this Windows PC: 2 files",box.informativeText())
             self.assertIn("Remove from Synology NAS: 1 files",box.informativeText())
             self.assertFalse(confirm.isEnabled())
-            ack.setChecked(True)
+            self.assertTrue(ack.isVisible())
+            QTest.mouseClick(ack,Qt.MouseButton.LeftButton,pos=QPoint(12,ack.height()//2))
+            self.assertTrue(ack.isChecked())
             self.assertTrue(confirm.isEnabled())
-            ack.setChecked(False)
+            QTest.mouseClick(ack,Qt.MouseButton.LeftButton,pos=QPoint(12,ack.height()//2))
             self.assertFalse(confirm.isEnabled())
             self.assertIsNot(box.defaultButton(),confirm)
         finally:
@@ -105,6 +111,29 @@ class DesktopTest(unittest.TestCase):
             try:
                 self.wait_for(lambda:len(window.gallery.items)==1)
                 self.assertEqual(window.gallery.items[0].relative,"DCIM/Camera/phone.jpg")
+                self.assertFalse(window.nav["Pictures"].icon().isNull())
+                image=decode_image(str(photos/"DCIM"/"Camera"/"phone.jpg"),96,96,True)
+                self.assertFalse(image.isNull())
+                self.assertEqual(image.pixelColor(0,0).alpha(),0)
+                self.assertEqual(image.pixelColor(48,48).alpha(),255)
+                media=window.gallery.items[0]
+                mime=export_mime(media.path)
+                self.assertEqual(mime.urls()[0].toLocalFile().replace("\\","/"),media.path.replace("\\","/"))
+                self.assertEqual(bytes(mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),b"\x01\x00\x00\x00")
+                tile=next(x for x in window.gallery.content.findChildren(MediaTile) if x.item==media)
+                with patch.object(window.gallery,"export_photo") as drag:
+                    # A click alone must not trigger an export.
+                    QTest.mousePress(tile,Qt.MouseButton.LeftButton,pos=QPoint(10,10))
+                    from PySide6.QtGui import QMouseEvent
+                    from PySide6.QtCore import QEvent
+                    move=QMouseEvent(QEvent.Type.MouseMove,QPointF(55,55),Qt.MouseButton.NoButton,
+                                     Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+                    self.app.sendEvent(tile,move)
+                    drag.assert_called_once()
+                    self.assertEqual(drag.call_args.args[0],media)
+                    tile.setDown(False)
+                    QTest.mouseRelease(tile,Qt.MouseButton.LeftButton,pos=QPoint(55,55))
+
                 self.assertFalse(window.windowIcon().isNull())
                 window.navigate("Recently added")
                 self.assertEqual(len(window.gallery.visible),1)
@@ -189,10 +218,10 @@ class DesktopTest(unittest.TestCase):
                 self.assertFalse(window.gallery.sort.isEnabled())
                 window.navigate("Albums")
                 window.gallery.make_album("Holiday",{"color":"#3E63DD","emoji":"🏖️","cover":""})
-                self.wait_for(lambda:not window.busy and window.gallery.album=="Pictures/Holiday" and window.gallery.scan is None)
-                self.assertTrue((photos/"Pictures"/"Holiday").is_dir())
-                self.assertEqual(window.gallery.destination_album(),"Pictures/Holiday")
-                self.assertEqual(window.gallery.album_styles["Pictures/Holiday"]["color"],"#3E63DD")
+                self.wait_for(lambda:not window.busy and window.gallery.album=="DCIM/Holiday" and window.gallery.scan is None)
+                self.assertTrue((photos/"DCIM"/"Holiday").is_dir())
+                self.assertEqual(window.gallery.destination_album(),"DCIM/Holiday")
+                self.assertEqual(window.gallery.album_styles["DCIM/Holiday"]["color"],"#3E63DD")
                 source2=Path(tmp)/"IMG_20100101.jpg"
                 Image.new("RGB",(320,200),"green").save(source2)
                 mime2=QMimeData()
@@ -204,13 +233,13 @@ class DesktopTest(unittest.TestCase):
                 self.app.sendEvent(window.gallery.content,drop2)
                 self.assertTrue(drop2.isAccepted())
                 self.wait_for(lambda:not window.busy and len(window.gallery.items)==3)
-                self.assertEqual((photos/"Pictures"/"Holiday"/source2.name).read_bytes(),source2.read_bytes())
+                self.assertEqual((photos/"DCIM"/"Holiday"/source2.name).read_bytes(),source2.read_bytes())
                 self.assertEqual([x.name for x in window.gallery.visible],[source2.name])
                 window.gallery.use_as_cover(window.gallery.visible[0])
-                self.wait_for(lambda:not window.busy and window.gallery.album_styles["Pictures/Holiday"]["cover"]==source2.name)
+                self.wait_for(lambda:not window.busy and window.gallery.album_styles["DCIM/Holiday"]["cover"]==source2.name)
                 window.navigate("Albums")
                 self.wait_for(lambda:window.gallery.scan is None)
-                tile=next(x for x in window.gallery.content.findChildren(QPushButton) if x.toolTip()=="Pictures/Holiday")
+                tile=next(x for x in window.gallery.content.findChildren(QPushButton) if x.toolTip()=="DCIM/Holiday")
                 self.assertIn("#3E63DD",tile.styleSheet())
                 window.navigate("Imported")
                 self.assertEqual([x.name for x in window.gallery.visible],[source2.name,"external.jpg"])

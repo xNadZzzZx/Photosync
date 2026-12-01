@@ -211,7 +211,7 @@ public final class Actions {
                     String n = name.getText().toString().trim().replaceAll("[/\\\\:*?\"<>|]", "_");
                     if (n.isEmpty()) return;
                     Map<String, File> roots = Prefs.folders(a);
-                    File base = roots.containsKey("Pictures") ? roots.get("Pictures") : roots.values().iterator().next();
+                    File base = roots.containsKey("DCIM") ? roots.get("DCIM") : roots.containsKey("Pictures") ? roots.get("Pictures") : roots.values().iterator().next();
                     File dir = new File(base, n);
                     dir.mkdirs();
                     if (copy) copy(a, items, dir); else move(a, items, dir);
