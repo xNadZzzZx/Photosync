@@ -68,7 +68,8 @@ jobs:
           V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
           echo "VERSION = \"$V\"" > photosync/version.py
           pip install pyinstaller Pillow PySide6==6.8.3
-          pyinstaller --onedir --noconsole --name PhotoSync --hidden-import photosync.qt_desktop cli.py
+          python tools/build_icon.py
+          pyinstaller --onedir --noconsole --name PhotoSync --icon assets/photosync.ico --add-data "assets/photosync.ico:assets" --hidden-import photosync.qt_desktop cli.py
           echo "PHOTOSYNC_WINDOWS_VERSION=$V" >> "$GITHUB_ENV"
       - name: Build Windows installer
         shell: powershell

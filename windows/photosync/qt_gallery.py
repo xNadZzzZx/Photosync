@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal
 from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence, QPainter
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
+from PySide6.QtWidgets import (QApplication,QMenu,QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
     QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget,
     QGraphicsView,QGraphicsScene,QGraphicsPixmapItem,QFileDialog,QInputDialog)
 from .gallery_model import scan_library, select_media, albums, date_group, is_link
@@ -16,6 +16,8 @@ from .qt_common import Tasks, button, title, decode_image
 from .qt_files import open_local
 from .photo_import import import_album, import_media, is_media_path, MEDIA_EXTENSIONS, create_album, new_album_path
 from .import_history import FILENAME as IMPORT_HISTORY, read_imports
+from .photo_actions import checked_media, trash_photo, recovery_path
+from .safe_paths import safe_join
 
 SECTIONS=("Pictures","Videos","Favourites","Recently added","Imported","Albums","Screenshots")
 
@@ -363,6 +365,8 @@ class Gallery(QWidget):
         self.grid.setSpacing(5)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop|Qt.AlignmentFlag.AlignLeft)
         self.scroll.setWidget(self.content)
+        self.bind_menu(self.content)
+        self.bind_menu(self.scroll.viewport())
         self.layout.addWidget(self.scroll,1)
         bottom=QHBoxLayout()
         self.prev=button("‹",lambda:self.change_page(-1))
@@ -426,11 +430,11 @@ class Gallery(QWidget):
         if dropped:
             self.start_import(paths,album)
 
-    def choose_import(self):
+    def choose_import(self, destination=None):
         patterns=" ".join("*."+ext for ext in sorted(MEDIA_EXTENSIONS))
         paths,_=QFileDialog.getOpenFileNames(self,"Import photos and videos","","Photos and videos ("+patterns+")")
         if paths:
-            self.start_import(paths)
+            self.start_import(paths,destination)
 
     def prompt_new_album(self):
         if getattr(self.window(),"busy",False):
@@ -668,6 +672,8 @@ class Gallery(QWidget):
             label.setFixedWidth(side)
             tl.addWidget(label)
             self.grid.addWidget(tile,row,col)
+            for widget in (tile,b,label):
+                self.bind_menu(widget,None,target) if is_albums else self.bind_menu(widget,item)
             if item is not None and not item.video:
                 key=(item.path,item.stamp,item.size,side)
                 if key in self.cache:
@@ -696,6 +702,124 @@ class Gallery(QWidget):
             message="No files imported on this PC yet." if self.section=="Imported" else "No matching synchronized photos or videos."
             self.grid.addWidget(title(message,"Muted"),0,0)
         self.scroll.verticalScrollBar().setValue(oldpos)
+
+    def bind_menu(self,widget,item=None,album=None):
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        widget.customContextMenuRequested.connect(
+            lambda pos,w=widget,x=item,a=album:self.show_context_menu(w.mapToGlobal(pos),x,a))
+
+    def show_context_menu(self,pos,item=None,album=None):
+        menu=self.context_menu(item,album)
+        try:
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
+
+    def context_menu(self,item=None,album=None):
+        menu=QMenu(self)
+        def add(text,fn,enabled=True):
+            action=menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(lambda checked=False:fn())
+            return action
+        busy=getattr(self.window(),"busy",False)
+        if item is not None:
+            add("Open",lambda:self.open_photo(item))
+            add("Open original",lambda:open_local(item.path,self))
+            add("Open containing folder",lambda:open_local(item.path,self,folder=True))
+            add("Copy file path",lambda:QApplication.clipboard().setText(item.path))
+            menu.addSeparator()
+            add("Remove from favourites" if item.relative in self.favourites else "Add to favourites",
+                lambda:self.context_favourite(item),not busy)
+            add("Details",lambda:self.photo_details(item))
+            menu.addSeparator()
+            add("Delete to recycle bin…",lambda:self.delete_photo(item),not busy)
+        else:
+            if album:
+                add("Open album",lambda:self.open_card(album))
+                add("Import into this album…",lambda:self.choose_import(album),not busy)
+                add("Open album in Explorer",lambda:self.open_album_folder(album))
+                menu.addSeparator()
+            else:
+                add("Import photos and videos…",self.choose_import,not busy)
+                if self.album:
+                    add("Open album in Explorer",lambda:self.open_album_folder(self.album))
+            add("New album…",self.prompt_new_album,not busy)
+            add("Refresh",self.refresh)
+            menu.addSeparator()
+            add("Open PhotoSync recycle bin",self.open_photo_trash)
+        return menu
+
+    def context_favourite(self,item):
+        try:
+            checked_media(self.source,item)
+            self.toggle_favourite(item)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+
+    def open_photo(self,item):
+        try:
+            checked_media(self.source,item)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        if item in self.visible:
+            self.open_card(self.visible.index(item))
+        else:
+            v=Viewer(self,[item],0)
+            v.exec()
+            v.deleteLater()
+
+    def photo_details(self,item):
+        box=QMessageBox(QMessageBox.Icon.Information,"Photo details",
+            f"{item.relative}\n{item.size:,} bytes\n{datetime.fromtimestamp(item.taken):%Y-%m-%d %H:%M}",
+            QMessageBox.StandardButton.Ok,self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.exec()
+
+    def open_album_folder(self,album):
+        try:
+            path=self.source if album=="(Library root)" else safe_join(self.source,album)
+            open_local(path,self)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+
+    def open_photo_trash(self):
+        try:
+            if not self.source:
+                raise ValueError("Configure your photo library first.")
+            path=recovery_path(self.source)
+            if not os.path.isdir(path):
+                QMessageBox.information(self,"PhotoSync","The photo recycle bin is empty.")
+                return
+            open_local(path,self)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+
+    def delete_photo(self,item):
+        window=self.window()
+        if getattr(window,"busy",False):
+            return
+        root=self.source
+        box=QMessageBox(QMessageBox.Icon.Warning,"Delete photo or video",
+            "Move this file to the PhotoSync recycle bin?\n\n"+item.relative,
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText("This removes the file from the shared library. Previously synchronized copies may also be removed from your NAS and other devices during the next sync. A recovery copy will be kept on this PC.")
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText("Move to recycle bin")
+        if box.exec()!=QMessageBox.StandardButton.Yes:
+            return
+        def done(target):
+            self.items=[x for x in self.items if x.relative!=item.relative]
+            self.render()
+            self.emit_counts()
+            if self.scan is not None:
+                self.import_refresh_pending=True
+            else:
+                self.refresh()
+            window.status.setText("Moved to PhotoSync recycle bin · "+item.name)
+        window.work("Moving photo to recycle bin…",lambda:trash_photo(self.cli,root,item),done)
 
     def open_card(self,target):
         if isinstance(target,str):

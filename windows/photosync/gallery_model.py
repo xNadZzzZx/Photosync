@@ -26,6 +26,9 @@ class Media:
     added: float = 0
     import_seq: int = 0
     imported_ns: int = 0
+    device: int = 0
+    inode: int = 0
+    changed: int = 0
 
     @property
     def taken(self):
@@ -135,7 +138,8 @@ def scan_library(root, dates_db=None, now=None, album_dirs=None, import_records=
             record = import_records.get(relative)
             seq, imported_ns = record[2:] if record and record[:2] == (s.st_size, s.st_mtime_ns) else (0, 0)
             out.append(Media(relative, path, s.st_mtime, s.st_size, ext in VIDEOS, s.st_mtime_ns,
-                             captured, created if 0 < created <= now else now, seq, imported_ns))
+                             captured, created if 0 < created <= now else now, seq, imported_ns,
+                             s.st_dev, s.st_ino, s.st_ctime_ns))
     if dates_db:
         try:
             out = remember_added(root, out, dates_db, now)
