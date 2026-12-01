@@ -9,10 +9,11 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
     QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget,
-    QGraphicsView,QGraphicsScene,QGraphicsPixmapItem)
+    QGraphicsView,QGraphicsScene,QGraphicsPixmapItem,QFileDialog)
 from .gallery_model import scan_library, select_media, albums, date_group, is_link
 from .qt_common import Tasks, button, title, decode_image
 from .qt_files import open_local
+from .photo_import import import_album, import_media, is_media_path, MEDIA_EXTENSIONS
 
 SECTIONS=("Pictures","Videos","Favourites","Recently added","Albums","Screenshots")
 
@@ -292,6 +293,7 @@ class Gallery(QWidget):
     def __init__(self,cli,parent=None):
         super().__init__(parent)
         self.cli=cli
+        self.setAcceptDrops(True)
         self.items,self.visible=[],[]
         self.section="Pictures"
         self.album=""
@@ -302,6 +304,7 @@ class Gallery(QWidget):
         self.favourites=set()
         self.active=False
         self.scan=None
+        self.import_refresh_pending=False
         self.scan_tasks=Tasks(self,1)
         self.decode_tasks=Tasks(self,3)
         self.cache=OrderedDict()
@@ -320,6 +323,7 @@ class Gallery(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(200)
         top.addWidget(self.search)
+        top.addWidget(button("＋ Import",self.choose_import,"Primary"))
         top.addWidget(button("↻ Refresh",self.refresh))
         self.layout.addLayout(top)
         tools=QHBoxLayout()
@@ -344,7 +348,11 @@ class Gallery(QWidget):
         self.scroll=QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.viewport().installEventFilter(self)
+        self.scroll.setAcceptDrops(True)
+        self.scroll.viewport().setAcceptDrops(True)
         self.content=QWidget()
+        self.content.setAcceptDrops(True)
+        self.content.installEventFilter(self)
         self.grid=QGridLayout(self.content)
         self.grid.setContentsMargins(0,8,0,0)
         self.grid.setSpacing(5)
@@ -360,6 +368,9 @@ class Gallery(QWidget):
         bottom.addWidget(self.page_label)
         bottom.addWidget(self.next)
         self.layout.addLayout(bottom)
+        self.drop_hint=title("Drop photos or videos here to import copies.","Muted")
+        self.drop_hint.setWordWrap(True)
+        self.layout.addWidget(self.drop_hint)
         self.status=title("Select your synchronized photo folder in Settings.","Muted")
         self.layout.addWidget(self.status)
         self.debounce=QTimer(self)
@@ -378,7 +389,75 @@ class Gallery(QWidget):
     def eventFilter(self,obj,event):
         if obj is self.scroll.viewport() and event.type()==QEvent.Type.Resize and hasattr(self,"debounce"):
             self.schedule()
+        kind=event.type()
+        if kind in (QEvent.Type.DragEnter,QEvent.Type.DragMove,QEvent.Type.Drop):
+            if obj is self.scroll.viewport() or obj is getattr(self,"content",None):
+                self.handle_import_drop(event,kind==QEvent.Type.Drop)
+                return True
         return super().eventFilter(obj,event)
+
+    def dragEnterEvent(self,event):
+        self.handle_import_drop(event,False)
+
+    def dragMoveEvent(self,event):
+        self.handle_import_drop(event,False)
+
+    def dropEvent(self,event):
+        self.handle_import_drop(event,True)
+
+    def destination_album(self):
+        return import_album(self.album)
+
+    def handle_import_drop(self,event,dropped):
+        mime=event.mimeData()
+        paths=[url.toLocalFile() for url in mime.urls() if url.isLocalFile()] if mime.hasUrls() else []
+        if not paths or not any(is_media_path(p) for p in paths) or not (event.possibleActions() & Qt.DropAction.CopyAction):
+            event.ignore()
+            return
+        # Always copy. Never tell Explorer it should remove the source files.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        if dropped:
+            self.start_import(paths)
+
+    def choose_import(self):
+        patterns=" ".join("*."+ext for ext in sorted(MEDIA_EXTENSIONS))
+        paths,_=QFileDialog.getOpenFileNames(self,"Import photos and videos","","Photos and videos ("+patterns+")")
+        if paths:
+            self.start_import(paths)
+
+    def start_import(self,paths):
+        window=self.window()
+        if getattr(window,"busy",False):
+            QMessageBox.information(self,"PhotoSync","Finish the current operation before importing.")
+            return
+        try:
+            if not os.path.isfile(self.cli.CONFIG):
+                raise ValueError("Save your PhotoSync settings before importing.")
+            root=os.path.abspath(self.cli.load_config()["local_folder"])
+            album=self.destination_album()
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        paths=tuple(paths)
+        def task():
+            return import_media(self.cli,root,album,paths)
+        def done(result):
+            copied,skipped,errors=result
+            message=f"{len(copied):,} imported · {skipped:,} already present · {len(errors):,} failed"
+            if copied:
+                message+=" · "+album+" · will synchronize on the next enabled photo sync"
+                if self.scan is not None:
+                    self.import_refresh_pending=True
+                else:
+                    self.refresh()
+            window.status.setText(message)
+            if errors:
+                box=QMessageBox(QMessageBox.Icon.Warning,"PhotoSync import",message,QMessageBox.StandardButton.Ok,self)
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setDetailedText("\n".join(errors))
+                box.exec()
+        window.work("Importing copies into "+album+"…",task,done)
 
     def schedule(self,reset=False):
         if reset:
@@ -433,6 +512,9 @@ class Gallery(QWidget):
             self.render()
         self.emit_counts()
         self.status.setText("Local synchronized library · capture dates · recently added on this device · favourites on this PC")
+        if self.import_refresh_pending:
+            self.import_refresh_pending=False
+            self.refresh()
 
     def failed(self,error):
         self.scan=None
@@ -440,6 +522,9 @@ class Gallery(QWidget):
         self.render()
         self.status.setText("Gallery unavailable: "+error)
         self.emit_counts()
+        if self.import_refresh_pending:
+            self.import_refresh_pending=False
+            self.refresh()
 
     def emit_counts(self):
         self.counts_changed.emit({"Pictures":len(self.items),"Videos":sum(x.video for x in self.items),
@@ -459,6 +544,10 @@ class Gallery(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self.heading.setText(self.album or self.section)
+        try:
+            self.drop_hint.setText("Drop photos or videos here · copies to "+self.destination_album())
+        except ValueError:
+            self.drop_hint.setText("Choose a public DCIM or Pictures album to import.")
         self.sort.setEnabled(self.section != "Recently added")
         self.back.setVisible(bool(self.album))
         section="Pictures" if self.section in ("Albums","Screenshots") else self.section

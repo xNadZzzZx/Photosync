@@ -14,8 +14,8 @@ faulthandler.enable()
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
 from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QPainter,QPdfWriter,QWheelEvent
-from PySide6.QtCore import Qt,QPoint,QPointF
+from PySide6.QtGui import QPainter,QPdfWriter,QWheelEvent,QDragEnterEvent,QDropEvent
+from PySide6.QtCore import Qt,QPoint,QPointF,QMimeData,QUrl
 from PySide6.QtTest import QTest
 from PIL import Image
 from photosync.file_browser_model import scan_files,filter_files
@@ -126,6 +126,22 @@ class DesktopTest(unittest.TestCase):
                 finally:
                     viewer.reject()
                     viewer.deleteLater()
+                print("  Qt smoke test: drop a photo into the gallery",flush=True)
+                source=Path(tmp)/"external.jpg"
+                Image.new("RGB",(320,200),"red").save(source)
+                mime=QMimeData()
+                mime.setUrls([QUrl.fromLocalFile(str(source))])
+                actions=Qt.DropAction.CopyAction|Qt.DropAction.MoveAction
+                enter=QDragEnterEvent(QPoint(10,10),actions,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(window.gallery.content,enter)
+                self.assertTrue(enter.isAccepted())
+                self.assertEqual(enter.dropAction(),Qt.DropAction.CopyAction)
+                drop=QDropEvent(QPointF(10,10),actions,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(window.gallery.content,drop)
+                self.assertTrue(drop.isAccepted())
+                self.assertEqual(drop.dropAction(),Qt.DropAction.CopyAction)
+                self.wait_for(lambda:not window.busy and len(window.gallery.items)==2)
+                self.assertEqual((photos/"Pictures"/"Imported"/"external.jpg").read_bytes(),source.read_bytes())
                 print("  Qt smoke test: FoneSync selection and preview",flush=True)
                 window.navigate("FoneSync")
                 self.wait_for(lambda:window.files.model.rowCount()==3)
