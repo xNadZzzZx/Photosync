@@ -473,9 +473,8 @@ public class NasClient implements Sync.Remote {
             String dir = stack.pop();
             for (JSONObject f : listDir(abs(dir))) {
                 String name = f.optString("name");
-                SafePaths.segment(name);
+                String rel = SafePaths.child(dir, name);
                 if (name.startsWith(".") || name.startsWith("#") || name.equals("@eaDir")) continue;
-                String rel = dir.isEmpty() ? name : dir + "/" + name;
                 if (f.optBoolean("isdir", false)) { stack.push(rel); continue; }
                 JSONObject a = f.optJSONObject("additional");
                 long size = a == null ? 0 : a.optLong("size", 0);

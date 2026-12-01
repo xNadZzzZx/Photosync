@@ -9,7 +9,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** Paths exchanged by sync clients are portable, relative names, not filesystem instructions. */
+/** Sync paths are relative names, not filesystem instructions.
+ * Android/Linux can preserve ordinary names ending in spaces or dots exactly. */
 public final class SafePaths {
     private SafePaths() {}
     private static final Pattern RESERVED = Pattern.compile(
@@ -17,8 +18,12 @@ public final class SafePaths {
 
     public static String segment(String name) {
         if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
-                || name.endsWith(".") || name.endsWith(" "))
+                || name.replaceAll("[ .]+$", "").isEmpty())
             throw invalid(name);
+        // A trailing space/dot is not traversal on Android's Linux filesystem.
+        // On Windows it can alias a different path, so keep rejecting it there.
+        if (File.separatorChar == '\\' && (name.endsWith(".") || name.endsWith(" ")))
+            throw new IllegalArgumentException("Windows cannot safely preserve this filename: [" + name + "]");
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
             if (c < 32 || c == 127 || "/\\:*?\"<>|".indexOf(c) >= 0) throw invalid(name);
@@ -30,13 +35,27 @@ public final class SafePaths {
 
     private static IllegalArgumentException invalid(String name) {
         return new IllegalArgumentException("Invalid or non-portable sync filename: "
-                + String.valueOf(name).replaceAll("\\p{Cntrl}", "?"));
+                + "[" + String.valueOf(name).replaceAll("\\p{Cntrl}", "?") + "]");
     }
 
     public static String relative(String path) {
         if (path == null || path.isEmpty()) throw invalid(path);
-        for (String part : path.split("/", -1)) segment(part);
+        for (String part : path.split("/", -1)) {
+            try { segment(part); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Unsafe sync path [" + path + "]: " + e.getMessage(), e);
+            }
+        }
         return path;
+    }
+
+    /** Validate a provider's single filename BEFORE joining it to its parent. */
+    public static String child(String parent, String name) {
+        try { segment(name); }
+        catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unsafe filename under [" + parent + "]: " + e.getMessage(), e);
+        }
+        return parent.isEmpty() ? name : parent + "/" + name;
     }
 
     /** The configured root is trusted; no symlink or redirected component below it is allowed.
