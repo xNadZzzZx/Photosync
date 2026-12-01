@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from photosync.engine import Entry, Action, plan, execute, check_safety, MassDeleteError, deletion_token  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
+from photosync.safe_paths import relative, segment  # noqa: E402
 from photosync.state import State  # noqa: E402
 
 
@@ -112,6 +113,48 @@ class SyncTests(unittest.TestCase):
 
     def both(self):
         self.pc.sync(); self.phone.sync(); self.pc.sync()
+
+    def test_unsafe_paths_abort_inventory_and_local_operations(self):
+        for name in ("../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
+                     "DCIM/../a.jpg", r"DCIM/a\b.jpg", "C:/file.jpg", "DCIM/CON.txt",
+                     "a.jpg:stream", "a.jpg.", "a.jpg ", "DCIM/.", "NUL",
+                     "LPT\u00b9.txt", "a\nb.jpg"):
+            with self.subTest(path=name):
+                with self.assertRaises(ValueError):
+                    relative(name)
+                with self.assertRaises(ValueError):
+                    LocalFS(self.phone.root, self.phone.db).abspath(name)
+        self.assertEqual(relative("DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg"),
+                         "DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg")
+        with self.assertRaises(ValueError):
+            segment("a/b.jpg")
+        self.phone.write("a.jpg", b"keep")
+        self.both()
+        before = self.phone.state.all()
+        self.drive.files["../outside.jpg"] = b"bad"
+        with self.assertRaises(ValueError):
+            self.phone.sync()
+        self.assertEqual(self.phone.state.all(), before)
+        self.assertEqual(self.phone.read("a.jpg"), b"keep")
+        self.assertFalse(os.path.exists(os.path.join(self.base, "outside.jpg")))
+
+    def test_redirected_directory_does_not_redirect_download_or_get_skipped(self):
+        outside = os.path.join(self.base, "outside")
+        os.makedirs(outside)
+        target = os.path.join(outside, "keep.jpg")
+        with open(target, "wb") as f:
+            f.write(b"original")
+        try:
+            os.symlink(outside, os.path.join(self.phone.root, "redirect"), target_is_directory=True)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f"Creating a symbolic link not available: {e}")
+        lf = LocalFS(self.phone.root, self.phone.db)
+        with self.assertRaises(OSError):
+            lf.temp_path("redirect/keep.jpg")
+        with self.assertRaises(OSError):
+            lf.scan()
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"original")
 
     def test_new_files_reach_every_device(self):
         self.phone.write("IMG_1.jpg", b"one")

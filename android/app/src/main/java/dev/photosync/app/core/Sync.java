@@ -126,6 +126,10 @@ public final class Sync {
 
     public static List<Action> plan(Map<String, Entry> local, Map<String, Entry> remote,
                                     Map<String, String> state, Map<String, String> stateMd5) {
+        // Refuse the entire unsafe inventory, rather than treating rejected names as deleted.
+        for (String path : local.keySet()) SafePaths.relative(path);
+        for (String path : remote.keySet()) SafePaths.relative(path);
+        for (String path : state.keySet()) SafePaths.relative(path);
         reconcile(local, remote, state, stateMd5);
         TreeSet<String> paths = new TreeSet<>();
         paths.addAll(local.keySet()); paths.addAll(remote.keySet()); paths.addAll(state.keySet());
@@ -280,6 +284,8 @@ public final class Sync {
         for (Action a : actions) {
             if (progress != null) progress.at(a);
             try {
+                SafePaths.relative(a.path);
+                if (a.dest != null) SafePaths.relative(a.dest);
                 switch (a.kind) {
                     case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }
                     case "upload": upload(local, remote, state, a.path); break;

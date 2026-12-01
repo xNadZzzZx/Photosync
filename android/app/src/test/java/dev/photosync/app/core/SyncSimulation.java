@@ -114,6 +114,37 @@ public class SyncSimulation {
                 && MediaDates.capture(0, 300, namedDate, 300) == namedDate,
                 "embedded capture date outranks import date; filename fallback beats copied file time");
         File base = Files.createTempDirectory("ps").toFile();
+        for (String invalid : new String[]{"../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
+                "DCIM/../a.jpg", "DCIM/a\\b.jpg", "C:/file.jpg", "DCIM/CON.txt", "a.jpg:stream",
+                "a.jpg.", "a.jpg ", "DCIM/."}) {
+            boolean rejected = false;
+            try { SafePaths.relative(invalid); } catch (IllegalArgumentException e) { rejected = true; }
+            check(rejected, "unsafe path rejected: " + invalid);
+        }
+        check(SafePaths.relative("DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg").startsWith("DCIM/"),
+                "ordinary Unicode and spaces are accepted");
+        File protectedRoot = new File(base, "path-protection");
+        File outside = new File(base, "outside");
+        protectedRoot.mkdirs(); outside.mkdirs();
+        File untouched = new File(outside, "keep.jpg");
+        Files.write(untouched.toPath(), "original".getBytes());
+        LocalFolder protectedLocal = new LocalFolder(protectedRoot, new File(base, "path-trash"), new MemState(), null);
+        boolean pathBlocked = false;
+        try { protectedLocal.tempFile("../outside/keep.jpg"); } catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked && new String(Files.readAllBytes(untouched.toPath())).equals("original"),
+                "staging cannot escape the configured root");
+        Files.createSymbolicLink(new File(protectedRoot, "redirect").toPath(), outside.toPath());
+        pathBlocked = false;
+        try { protectedLocal.tempFile("redirect/keep.jpg"); } catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked, "symbolic-link ancestor cannot redirect a download");
+        pathBlocked = false;
+        try { protectedLocal.scan(); } catch (IOException e) { pathBlocked = true; }
+        check(pathBlocked, "unsafe local scan aborts instead of returning a partial inventory");
+        pathBlocked = false;
+        try { Sync.plan(Collections.emptyMap(), Collections.singletonMap("../outside/keep.jpg",
+                new Sync.Entry("fake", 8, 1, "id", null)), Collections.emptyMap(), Collections.emptyMap()); }
+        catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked, "unsafe remote inventory aborts before planning");
         FakeDrive drive = new FakeDrive();
         Device pc = new Device(base, "pc", drive), phone = new Device(base, "phone", drive);
 

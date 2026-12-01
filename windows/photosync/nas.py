@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 
 from .engine import Entry
+from .safe_paths import relative, segment
 
 QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
 QC_GLOBAL = "https://global.quickconnect.to/Serv.php"
@@ -79,7 +80,7 @@ class Nas:
             raise NasError("No NAS address set")
         self.user, self.password, self.otp = user, password, otp
         self.device_id = device_id
-        self.folder = "/" + folder.strip("/")
+        self.folder = "/" + relative(folder.strip("/"))
         self.state = state            # TargetState: caches NAS MD5s
         self.base = None
         self.apis = {}
@@ -269,7 +270,7 @@ class Nas:
 
     # ------------------------------------------------------------------ helpers
     def _abs(self, rel):
-        return f"{self.folder}/{rel}" if rel else self.folder
+        return f"{self.folder}/{relative(rel)}" if rel else self.folder
 
     def _mkdirs(self, nas_dir):
         parent, name = nas_dir.rsplit("/", 1)
@@ -366,7 +367,7 @@ class Nas:
         while stack:
             rel_dir = stack.pop()
             for f in self._list_dir(self._abs(rel_dir)):
-                name = f["name"]
+                name = segment(f["name"])
                 if name.startswith(".") or name.startswith("#") or name == "@eaDir":
                     continue        # hidden files, #recycle, Synology thumbnails
                 rel = f"{rel_dir}/{name}" if rel_dir else name
