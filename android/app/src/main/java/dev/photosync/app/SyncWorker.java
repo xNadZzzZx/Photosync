@@ -293,6 +293,7 @@ public class SyncWorker extends Worker {
             progress(c, label + ": looking at the files…", 0, 0);
             if (name.startsWith("nas")) {
                 remote = nas = (files ? Prefs.nas(c, state, null, Prefs.filesNasFolder(c)) : Prefs.nas(c, state, null)).connect();
+                if (!dry) nas.enableActivity(Prefs.activityId(c), Build.MODEL);
                 nas.listProgress = (d, t) -> progress(c, label + ": checking files already there, " + d + " of " + t, d, t);
                 String did = nas.deviceId();
                 if (did != null && !did.equals(Prefs.nasDevice(c))) prefs(c).edit().putString("nas_did", did).apply();
@@ -390,7 +391,10 @@ public class SyncWorker extends Worker {
             return label + ": failed, will retry (" + e.getMessage() + ")";
         } finally {
             progress(c, "", 0, 0);
-            if (nas != null) nas.logout();
+            if (nas != null) {
+                if (!dry) try { nas.publishActivity(); } catch (Exception e) { log(c, label + ": device activity unavailable"); }
+                nas.logout();
+            }
             state.close();
         }
     }

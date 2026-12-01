@@ -4,16 +4,104 @@ import os
 from collections import OrderedDict
 from datetime import datetime
 from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent, Signal
-from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence
+from PySide6.QtGui import QIcon, QPixmap, QShortcut, QKeySequence, QPainter
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QComboBox,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
-    QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
+    QMessageBox,QPushButton,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget,
+    QGraphicsView,QGraphicsScene,QGraphicsPixmapItem)
 from .gallery_model import scan_library, select_media, albums, date_group, is_link
 from .qt_common import Tasks, button, title, decode_image
 from .qt_files import open_local
 
 SECTIONS=("Pictures","Videos","Favourites","Recently added","Albums","Screenshots")
+
+class PhotoCanvas(QGraphicsView):
+    """Fit-to-window by default; zoom around the pointer and pan by dragging."""
+    zoom_changed=Signal(int)
+
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.photo=QGraphicsPixmapItem()
+        self.photo.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.scene().addItem(self.photo)
+        self.message=self.scene().addText("")
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.fit_mode=True
+        self.fit_scale=1.0
+
+    def clear(self,message=""):
+        self.photo.setPixmap(QPixmap())
+        self.resetTransform()
+        self.fit_mode=True
+        self.fit_scale=1.0
+        self.message.setPlainText(message)
+        self.message.setDefaultTextColor(self.palette().color(self.foregroundRole()))
+        self.scene().setSceneRect(self.message.boundingRect())
+        self.zoom_changed.emit(0)
+
+    def set_photo(self,image,reset=True):
+        self.photo.setPixmap(QPixmap.fromImage(image))
+        self.message.setPlainText("")
+        self.scene().setSceneRect(self.photo.boundingRect())
+        if reset:
+            self.fit_photo()
+
+    def fit_photo(self):
+        if self.photo.pixmap().isNull():
+            return
+        self.fit_mode=True
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.resetTransform()
+        self.fitInView(self.photo,Qt.AspectRatioMode.KeepAspectRatio)
+        # Do not enlarge small images by default.
+        if self.transform().m11()>1:
+            self.resetTransform()
+        self.fit_scale=self.transform().m11()
+        self.centerOn(self.photo)
+        self.zoom_changed.emit(round(100*self.fit_scale))
+
+    def zoom(self,factor):
+        if self.photo.pixmap().isNull():
+            return
+        current=self.transform().m11()
+        target=max(self.fit_scale,min(max(8.0,self.fit_scale),current*factor))
+        if target<=self.fit_scale*1.001:
+            self.fit_photo()
+            return
+        self.fit_mode=False
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scale(target/current,target/current)
+        self.zoom_changed.emit(round(100*self.transform().m11()))
+
+    def actual_size(self):
+        if self.photo.pixmap().isNull():
+            return
+        self.zoom(1.0/self.transform().m11())
+
+    def wheelEvent(self,event):
+        delta=event.angleDelta().y()
+        if not delta:
+            delta=event.pixelDelta().y()*8
+        if delta:
+            self.zoom(1.25**max(-4,min(4,delta/120)))
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"fit_mode") and self.fit_mode:
+            self.fit_photo()
+
 
 class Viewer(QDialog):
     def __init__(self, gallery, items, index):
@@ -40,12 +128,30 @@ class Viewer(QDialog):
         top.addWidget(button("Full screen",self.full))
         l.addLayout(top)
         self.stack=QStackedWidget()
-        self.image=QLabel()
-        self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image=PhotoCanvas()
         self.stack.addWidget(self.image)
         self.video=QVideoWidget()
         self.stack.addWidget(self.video)
         l.addWidget(self.stack,1)
+        self.zoom_controls=QWidget()
+        zoom_row=QHBoxLayout(self.zoom_controls)
+        zoom_row.setContentsMargins(0,0,0,0)
+        zoom_row.addStretch()
+        self.zoom_out=button("🔍 −  Zoom out",lambda:self.image.zoom(0.8))
+        self.zoom_in=button("🔍 +  Zoom in",lambda:self.image.zoom(1.25))
+        self.zoom_out.setToolTip("Zoom out (mouse wheel down)")
+        self.zoom_in.setToolTip("Zoom in (mouse wheel up)")
+        self.zoom_label=title("Fit","Muted")
+        zoom_row.addWidget(self.zoom_out)
+        zoom_row.addWidget(self.zoom_label)
+        zoom_row.addWidget(self.zoom_in)
+        zoom_row.addWidget(button("Fit to window",self.image.fit_photo))
+        actual=button("100%",self.image.actual_size)
+        actual.setToolTip("Show one pixel per decoded image pixel (large images use a bounded preview)")
+        zoom_row.addWidget(actual)
+        zoom_row.addStretch()
+        self.image.zoom_changed.connect(lambda n:self.zoom_label.setText(f"{n}%" if n else "Fit"))
+        l.addWidget(self.zoom_controls)
         self.player=QMediaPlayer(self)
         self.audio=QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
@@ -71,8 +177,9 @@ class Viewer(QDialog):
         l.addLayout(bottom)
         self.resize_timer=QTimer(self)
         self.resize_timer.setSingleShot(True)
-        self.resize_timer.timeout.connect(self.fit)
-        for key,fn in (("Left",lambda:self.move(-1)),("Right",lambda:self.move(1)),("F11",self.full)):
+        self.resize_timer.timeout.connect(lambda:self.fit() if self.image.fit_mode else None)
+        for key,fn in (("Left",lambda:self.move(-1)),("Right",lambda:self.move(1)),("F11",self.full),
+                       ("+",lambda:self.image.zoom(1.25)),("-",lambda:self.image.zoom(0.8)),("0",self.image.fit_photo)):
             shortcut=QShortcut(QKeySequence(key),self)
             shortcut.activated.connect(fn)
         self.show_item()
@@ -96,6 +203,7 @@ class Viewer(QDialog):
         self.caption.setText(f"{self.index+1:,} / {len(self.items):,}    ·    {datetime.fromtimestamp(x.taken):%d %b %Y  %H:%M}")
         self.play.setVisible(x.video)
         self.position.setVisible(x.video)
+        self.zoom_controls.setVisible(not x.video)
         if self.pending:
             self.pending.cancel()
         self.image_data=None
@@ -110,21 +218,20 @@ class Viewer(QDialog):
                 self.caption.setText(str(e))
             return
         self.stack.setCurrentWidget(self.image)
-        self.image.setText("Loading…")
+        self.image.clear("Loading…")
         def done(im):
             if token!=self.generation:
                 return
             if im.isNull():
-                self.image.setText("Preview unavailable · open the original file")
+                self.image.clear("Preview unavailable · open the original file")
                 return
             self.image_data=im
-            self.fit()
-        self.pending=self.tasks.submit(lambda:decode_image(x.path,2400,1800),done)
+            self.image.set_photo(im)
+        self.pending=self.tasks.submit(lambda:decode_image(x.path,6000,6000),done)
 
     def fit(self):
         if self.image_data is not None:
-            p=QPixmap.fromImage(self.image_data)
-            self.image.setPixmap(p.scaled(self.stack.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+            self.image.fit_photo()
 
     def resizeEvent(self,event):
         super().resizeEvent(event)

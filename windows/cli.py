@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import uuid
 
 FROZEN = getattr(sys, "frozen", False)          # running as PhotoSync-x.y.z.exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
@@ -50,8 +51,10 @@ def _console():
         print()
     return own
 sys.path.insert(0, HERE)
+from photosync.device_activity import valid_id  # noqa: E402
+from photosync.deletion_review import deletion_review, preview_action, target_name  # noqa: E402
 from photosync.engine import (plan, execute, check_safety, skip_deleted, MassDeleteError,
-                              deletion_count, deletion_summary, deletion_token, is_deletion)  # noqa: E402
+                              deletion_count, deletion_token)  # noqa: E402
 from photosync.state import State  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
@@ -219,6 +222,40 @@ def ask(prompt, current):
 def yes(prompt, default):
     v = input(f"{prompt} [{'Y/n' if default else 'y/N'}] ").strip().lower()
     return default if not v else v in ("y", "yes")
+
+
+def activity_identity():
+    """An installation identifier, not the NAS authentication device token."""
+    path = os.path.join(APP_DIR, "device-identity.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            identity = json.load(f)["id"]
+        if not valid_id(identity):
+            raise ValueError("Invalid local device identity")
+        return identity
+    except FileNotFoundError:
+        identity = uuid.uuid4().hex
+        atomic_json(path, {"id": identity})
+        return identity
+
+
+def registered_devices(cfg):
+    """Read registry data from each enabled NAS library, without a sync."""
+    rows, errors = [], []
+    for label, key, make in targets(cfg, None):
+        if key not in ("nas", "nasfiles"):
+            continue
+        remote = None
+        try:
+            remote = make(None)
+            for record in remote.read_activity():
+                rows.append(dict(record, library="FoneSync" if key.endswith("files") else "PhotoSync"))
+        except Exception as e:
+            errors.append(f"{label}: {e}")
+        finally:
+            if remote is not None:
+                remote.logout()
+    return rows, errors
 
 
 def make_nas(cfg, state=None, otp=None, password=None):
@@ -443,6 +480,11 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                     local = LocalFS(cfg["files_local_folder"] if files else cfg["local_folder"], sdb,
                                     os.path.join(APP_DIR, "trash-fonesync" if files else "trash"))
                     remote = make(ts)
+                    if not dry_run and hasattr(remote, "enable_activity"):
+                        try:
+                            remote.enable_activity(activity_identity(), cfg["device_name"])
+                        except Exception as e:
+                            log.warning("Device activity unavailable: %s", e)
                     t0 = time.time()
                     L, S = local.scan(), ts.all()
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
@@ -454,7 +496,6 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
                     token = deletion_token(actions, L, R, deletion_scope(cfg, name, remote))
-                    summary = deletion_summary(actions, len(S))
                     problem = None
                     try:
                         check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
@@ -466,13 +507,17 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                     if dry_run:
                         preview_log(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
                         for a in work:
-                            preview_log(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
-                        preview_log(summary)
+                            preview_log("  " + preview_action(a, target_name(name, label)))
+                        sources = remote.deletion_sources(actions, L) if problem and hasattr(remote, "deletion_sources") else {}
+                        review = deletion_review(label, name, token, actions, len(S), sources, cfg["device_name"])
+                        if deletion_count(actions):
+                            preview_log(review.summary)
                         if problem:
-                            preview_log(f"Approval required. After reviewing: photosync sync --approve-delete-plan {name} {token}")
                             if approval_requests is not None:
-                                samples = [f"{a.kind}: {a.path}" for a in work if is_deletion(a)]
-                                approval_requests[name] = (label, token, summary, samples)
+                                preview_log("Your confirmation is required. Choose Review & confirm deletions to review the affected files and continue.")
+                                approval_requests[name] = review
+                            else:
+                                preview_log(f"Approval required. After reviewing: photosync sync --approve-delete-plan {name} {token}")
                         continue
                     if problem and not approved and not allow_mass_delete:
                         raise problem

@@ -81,6 +81,39 @@ class NasTests(unittest.TestCase):
                 for d, _, fs in os.walk(root) if ".photosync-trash" not in d for f in fs}
 
     # ------------------------------------------------------------------
+    def test_device_registration_and_matching_deletion_source(self):
+        self.write("phone","DCIM/a.jpg",b"photo")
+        identity="1"*32
+        first=self.nas()
+        first.enable_activity(identity,"Pixel")
+        self.sync("phone",remote=first)
+        self.sync("pc")
+        phone,_=self.dev("phone")
+        os.unlink(os.path.join(phone,"DCIM","a.jpg"))
+        sender=self.nas()
+        sender.enable_activity(identity,"Pixel")
+        self.sync("phone",remote=sender)
+        root,db=self.dev("pc")
+        local=LocalFS(root,db).scan()
+        ts=db.target("nas")
+        receiver=self.nas(ts)
+        try:
+            records=receiver.read_activity()
+            self.assertEqual(len(records),1)
+            self.assertEqual(records[0]["id"],identity)
+            self.assertEqual(records[0]["name"],"Pixel")
+            remote=receiver.list_all()
+            self.assertFalse(any(".photosync-devices" in path for path in remote))
+            actions=plan(local,remote,ts.all(),ts.md5s())
+            sources=receiver.deletion_sources(actions,local)
+            self.assertEqual(sources["DCIM/a.jpg"]["id"],identity)
+            self.assertEqual(sources["DCIM/a.jpg"]["name"],"Pixel")
+            from photosync.device_activity import source_for
+            notes=receiver._read_index()["deleted"]
+            self.assertIsNone(source_for("DCIM/a.jpg",local["DCIM/a.jpg"],notes,[]))
+        finally:
+            receiver.logout()
+
     def test_quickconnect_used_when_home_address_unreachable(self):
         n = self.nas().connect()
         self.assertEqual(n.via, f"http://127.0.0.1:{self.port}")       # the direct address QuickConnect gave

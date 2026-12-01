@@ -5,21 +5,25 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
 from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QPainter,QPdfWriter
+from PySide6.QtGui import QPainter,QPdfWriter,QWheelEvent
+from PySide6.QtCore import Qt,QPoint,QPointF
+from PySide6.QtTest import QTest
 from PIL import Image
 from photosync.file_browser_model import scan_files,filter_files
-from photosync.file_delete import move_to_trash
+from photosync.file_delete import move_to_trash,move_many_to_trash
 from photosync.localfs import LocalFS, hash_file
-from photosync.engine import Entry, plan
+from photosync.engine import Entry, Action, plan
 from photosync.state import State
 from photosync.desktop_settings import suggested_data_dir,validate_storage
-from photosync.qt_desktop import Window
+from photosync.qt_desktop import Window, deletion_confirmation
+from photosync.deletion_review import deletion_review, preview_action
 from photosync.qt_gallery import Viewer
 
 class DesktopTest(unittest.TestCase):
@@ -35,6 +39,31 @@ class DesktopTest(unittest.TestCase):
             time.sleep(.025)
         self.assertTrue(condition())
 
+    def test_deletion_confirmation_requires_acknowledgment(self):
+        actions=[Action("delete_local","DCIM/a.jpg"), Action("delete_local","DCIM/b.jpg"),
+                 Action("delete_remote","Pictures/c.jpg")]
+        review=deletion_review("NAS","nas","exact-token",actions,502)
+        self.assertEqual((review.local_count,review.remote_count),(2,1))
+        self.assertEqual(review.target,"Synology NAS")
+        self.assertEqual(review.token,"exact-token")
+        self.assertIn("REMOVE FROM WINDOWS (2)",review.paths)
+        self.assertIn("REMOVE FROM SYNOLOGY NAS (1)",review.paths)
+        self.assertIn("Synology NAS",preview_action(actions[0],review.target))
+        box,confirm,ack=deletion_confirmation(None,review)
+        try:
+            self.assertIn("3 file deletions",box.text())
+            self.assertIn("Remove from this Windows PC: 2 files",box.informativeText())
+            self.assertIn("Remove from Synology NAS: 1 files",box.informativeText())
+            self.assertFalse(confirm.isEnabled())
+            ack.setChecked(True)
+            self.assertTrue(confirm.isEnabled())
+            ack.setChecked(False)
+            self.assertFalse(confirm.isEnabled())
+            self.assertIsNot(box.defaultButton(),confirm)
+        finally:
+            box.close()
+            box.deleteLater()
+
     def test_desktop_and_file_browser(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):
             import cli
@@ -42,10 +71,10 @@ class DesktopTest(unittest.TestCase):
             photos=Path(tmp)/"photos"
             files=Path(tmp)/"files"
             (photos/"DCIM"/"Camera").mkdir(parents=True)
-            (files/"Documents").mkdir(parents=True)
+            (files/"Documents"/"Projects").mkdir(parents=True)
             (files/"Cars").mkdir()
             Image.new("RGB",(240,160),"blue").save(photos/"DCIM"/"Camera"/"phone.jpg")
-            (files/"Documents"/"note.txt").write_text("Hello from the phone",encoding="utf-8")
+            (files/"Documents"/"Projects"/"note.txt").write_text("Hello from the phone",encoding="utf-8")
             (files/"Cars"/"expenses.csv").write_text("Item,Cost\nFuel,12",encoding="utf-8")
             writer=QPdfWriter(str(files/"Documents"/"report.pdf"))
             painter=QPainter(writer)
@@ -78,11 +107,36 @@ class DesktopTest(unittest.TestCase):
                 try:
                     self.wait_for(lambda:viewer.image_data is not None)
                     self.assertFalse(viewer.image_data.isNull())
+                    base=viewer.image.transform().m11()
+                    viewer.zoom_in.click()
+                    self.assertGreater(viewer.image.transform().m11(),base)
+                    event=QWheelEvent(QPointF(100,100),QPointF(100,100),QPoint(),QPoint(0,120),
+                        Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.NoScrollPhase,False)
+                    old=viewer.image.transform().m11()
+                    viewer.image.wheelEvent(event)
+                    self.assertGreater(viewer.image.transform().m11(),old)
+                    viewer.image.fit_photo()
+                    self.assertAlmostEqual(viewer.image.transform().m11(),base,places=2)
                 finally:
                     viewer.reject()
                     viewer.deleteLater()
                 window.navigate("FoneSync")
                 self.wait_for(lambda:window.files.model.rowCount()==3)
+                f=window.files
+                self.assertEqual([f.folder.itemData(i) for i in range(f.folder.count())],["","Cars","Documents"])
+                f.folder_selected(f.folder.findData("Documents"))
+                self.assertEqual(f.folder_path,"Documents")
+                self.assertEqual(f.model.rowCount(),2)
+                self.assertGreaterEqual(f.folder.findData("Documents/Projects"),0)
+                f.folder_selected(f.folder.findData("Documents/Projects"))
+                self.assertEqual(f.model.rowCount(),1)
+                f.folder_parent()
+                f.folder_parent()
+                f.table.selectAll()
+                self.assertEqual(len(f.selected_entries()),3)
+                self.assertEqual(f.delete_button.text(),"Delete (3)")
+                f.table.clearSelection()
+                self.assertFalse(f.delete_button.isEnabled())
                 window.files.select_kind("PDF")
                 self.assertEqual(window.files.model.rowCount(),1)
                 window.files.table.setCurrentIndex(window.files.model.index(0,0))
@@ -98,6 +152,20 @@ class DesktopTest(unittest.TestCase):
                 window.files.table.setCurrentIndex(window.files.model.index(0,0))
                 self.wait_for(lambda:"Hello from the phone" in window.files.preview_text.toPlainText())
                 window.navigate("Settings")
+                gate=threading.Event()
+                try:
+                    window.work("Testing active task",lambda:gate.wait(5))
+                    self.assertTrue(window.settings_tabs.isEnabled())
+                    tabs=window.settings_tabs.tabBar()
+                    QTest.mouseClick(tabs,Qt.MouseButton.LeftButton,pos=tabs.tabRect(1).center())
+                    self.assertEqual(window.settings_tabs.currentIndex(),1)
+                    QTest.mouseClick(tabs,Qt.MouseButton.LeftButton,pos=tabs.tabRect(2).center())
+                    self.assertEqual(window.settings_tabs.currentIndex(),2)
+                    self.assertFalse(window.fields["nas_folder"].isEnabled())
+                finally:
+                    gate.set()
+                    self.wait_for(lambda:not window.busy)
+                self.assertTrue(window.fields["nas_folder"].isEnabled())
                 self.assertEqual(window.fields["nas_folder"].text(),"/PhotoSync")
                 self.assertEqual(window.fields["files_local_folder"].text(),str(files))
                 old_dark=window.dark
@@ -108,7 +176,33 @@ class DesktopTest(unittest.TestCase):
                 window.close()
                 self.app.processEvents()
             self.assertTrue((photos/"DCIM"/"Camera"/"phone.jpg").is_file())
-            self.assertTrue((files/"Documents"/"note.txt").is_file())
+            self.assertTrue((files/"Documents"/"Projects"/"note.txt").is_file())
+
+    def test_bulk_delete_preflights_every_file(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):
+            import cli
+            importlib.reload(cli)
+            root=Path(tmp)/"files"
+            root.mkdir()
+            a,b=root/"a.txt",root/"b.txt"
+            a.write_text("a")
+            b.write_text("b")
+            cfg=cli.load_config()
+            cfg.update(files_enabled=True,files_local_folder=str(root))
+            cli.save_config(cfg)
+            entries=scan_files(str(root))
+            b.write_text("changed")
+            with self.assertRaises(OSError):
+                move_many_to_trash(cli,str(root),entries)
+            self.assertTrue(a.exists())
+            self.assertTrue(b.exists())
+            moved,errors=move_many_to_trash(cli,str(root),scan_files(str(root)))
+            self.assertEqual(len(moved),2)
+            self.assertFalse(errors)
+            self.assertEqual(Path(moved["a.txt"]).read_text(),"a")
+            self.assertEqual(Path(moved["b.txt"]).read_text(),"changed")
+            self.assertFalse(a.exists())
+            self.assertFalse(b.exists())
 
     def test_fonesync_trash_preserves_history_and_excludes_recovery_copy(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"LOCALAPPDATA":str(Path(tmp)/"appdata")}):

@@ -22,6 +22,7 @@ import uuid
 
 from .engine import Entry
 from .safe_paths import relative, segment
+from .device_activity import DIRECTORY, valid_id, clean_record, source_for
 
 QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
 QC_GLOBAL = "https://global.quickconnect.to/Serv.php"
@@ -87,6 +88,9 @@ class Nas:
         self.sid = None
         self.via = None
         self.entries: dict[str, Entry] = {}
+        self.activity_id = None
+        self.activity_name = ""
+        self.activity_events = {}
 
     # ------------------------------------------------------------------ connection
     # ------------------------------------------------------------------ QuickConnect
@@ -204,6 +208,10 @@ class Nas:
                 self.save_index()
             except Exception:
                 pass
+            try:
+                self.publish_activity()
+            except Exception:
+                pass  # advisory activity must not change synchronization outcomes
             try:
                 self._raw("SYNO.API.Auth", "logout", {"session": "FileStation"})
             except Exception:
@@ -540,6 +548,84 @@ class Nas:
         finally:
             os.unlink(tmp)
 
+    def enable_activity(self, identity, name):
+        if valid_id(identity):
+            self.activity_id = identity
+            self.activity_name = str(name)[:100]
+
+    def _read_activity_file(self, identity):
+        if not valid_id(identity):
+            raise ValueError("Invalid device identity")
+        path = self._abs(DIRECTORY + "/" + identity + ".json")
+        r = self._raw("SYNO.FileStation.Download", "download",
+                      {"path": json.dumps([path]), "mode": "download"}, raw=True, timeout=120)
+        with r:
+            data = r.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024:
+            raise NasError("Device activity record too large")
+        raw = json.loads(data)
+        if isinstance(raw, dict) and raw.get("success") is False:
+            code = raw.get("error", {}).get("code")
+            if code == 408:
+                return None
+            raise NasError("Cannot read device activity", code)
+        record = clean_record(raw, identity)
+        if record is None:
+            raise NasError("Invalid device activity record")
+        return record
+
+    def read_activity(self):
+        if not self.sid:
+            self.connect()
+        try:
+            rows = self._list_dir(self._abs(DIRECTORY))
+        except NasError as e:
+            if e.code == 408:
+                return []
+            raise
+        records = []
+        for f in rows:
+            name = f.get("name", "")
+            if f.get("isdir") or not name.endswith(".json") or not valid_id(name[:-5]):
+                continue
+            record = self._read_activity_file(name[:-5])
+            if record is not None:
+                records.append(record)
+        return records
+
+    def deletion_sources(self, actions, local):
+        if not any(a.kind == "delete_local" for a in actions):
+            return {}
+        try:
+            records = self.read_activity()
+            if not records:
+                return {}
+            notes = self._read_index().get("deleted", {}) or {}
+            return {a.path: source_for(a.path, local.get(a.path), notes, records)
+                    for a in actions if a.kind == "delete_local"}
+        except Exception:
+            return {}  # never infer identity or alter a plan on an unavailable record
+
+    def publish_activity(self):
+        if not self.activity_id:
+            return
+        import tempfile
+        identity = self.activity_id
+        existing = self._read_activity_file(identity)
+        events = dict(existing["deleted"]) if existing else {}
+        events.update(self.activity_events)
+        record = clean_record({"v": 1, "id": identity, "name": self.activity_name,
+                               "platform": "Windows", "seen": int(time.time()),
+                               "deleted": events}, identity)
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(record, f, ensure_ascii=True)
+            self._raw_upload(tmp, self._abs(DIRECTORY), identity + ".json", 0)
+            self.activity_events.clear()
+        finally:
+            os.unlink(tmp)
+
     def download(self, entry: Entry, tmp_path):
         r = self._raw("SYNO.FileStation.Download", "download",
                       {"path": json.dumps([entry.id]), "mode": "download"}, raw=True, timeout=900)
@@ -576,6 +662,8 @@ class Nas:
         self._index_changed = True
         if e.md5:                       # record only a successful deletion
             self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
+            if self.activity_id:
+                self.activity_events[rel] = list(self._tomb[rel])
         if self.state:
             self.state.forget_remote(rel)
 
