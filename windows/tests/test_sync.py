@@ -117,7 +117,7 @@ class SyncTests(unittest.TestCase):
     def test_unsafe_paths_abort_inventory_and_local_operations(self):
         for name in ("../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
                      "DCIM/../a.jpg", r"DCIM/a\b.jpg", "C:/file.jpg", "DCIM/CON.txt",
-                     "a.jpg:stream", "a.jpg.", "a.jpg ", "DCIM/.", "NUL",
+                     "a.jpg:stream", "DCIM/.", "DCIM/.. ", "DCIM/ . ", "NUL",
                      "LPT\u00b9.txt", "a\nb.jpg"):
             with self.subTest(path=name):
                 with self.assertRaises(ValueError):
@@ -137,6 +137,33 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.phone.state.all(), before)
         self.assertEqual(self.phone.read("a.jpg"), b"keep")
         self.assertFalse(os.path.exists(os.path.join(self.base, "outside.jpg")))
+
+    def test_trailing_spaces_and_dots_are_not_traversal(self):
+        names = ("Download/Brazil, Sao Paulo - Parque Ibirapeura park /photo.jpg ",
+                 "Download/Brazil, Sao Paulo - Parque Ibirapeura park/photo.jpg",
+                 "Download/another.folder./notes.txt")
+        if os.name == "nt":
+            for name in (names[0], names[2]):
+                with self.assertRaisesRegex(ValueError, "Windows cannot safely preserve"):
+                    relative(name)
+            # Do not silently trim the name and overwrite another Windows file.
+            self.phone.write(names[1], b"original")
+            self.both()
+            before = self.phone.state.all()
+            self.drive.files[names[0]] = b"distinct"
+            with self.assertRaisesRegex(ValueError, "Windows cannot safely preserve"):
+                self.phone.sync()
+            self.assertEqual(self.phone.read(names[1]), b"original")
+            self.assertEqual(self.phone.state.all(), before)
+            return
+        for i, name in enumerate(names):
+            self.phone.write(name, str(i).encode())
+        self.both()
+        self.assertEqual(self.pc.files(), set(names))
+        for i, name in enumerate(names):
+            self.assertEqual(self.pc.read(name), str(i).encode())
+            self.assertIn(name, self.pc.state.all())
+        self.assertEqual(self.pc.sync(), {})
 
     def test_redirected_directory_does_not_redirect_download_or_get_skipped(self):
         outside = os.path.join(self.base, "outside")

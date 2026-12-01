@@ -116,7 +116,7 @@ public class SyncSimulation {
         File base = Files.createTempDirectory("ps").toFile();
         for (String invalid : new String[]{"../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
                 "DCIM/../a.jpg", "DCIM/a\\b.jpg", "C:/file.jpg", "DCIM/CON.txt", "a.jpg:stream",
-                "a.jpg.", "a.jpg ", "DCIM/."}) {
+                "DCIM/.", "DCIM/.. ", "DCIM/ . ", "DCIM/... "}) {
             boolean rejected = false;
             try { SafePaths.relative(invalid); } catch (IllegalArgumentException e) { rejected = true; }
             check(rejected, "unsafe path rejected: " + invalid);
@@ -145,6 +145,27 @@ public class SyncSimulation {
                 new Sync.Entry("fake", 8, 1, "id", null)), Collections.emptyMap(), Collections.emptyMap()); }
         catch (IllegalArgumentException e) { pathBlocked = true; }
         check(pathBlocked, "unsafe remote inventory aborts before planning");
+        // Regression: a real FoneSync folder ending in a space must round-trip
+        // verbatim on Android/Linux. Do not silently trim or rename it.
+        if (File.separatorChar != '\\') {
+            FakeDrive spaceDrive = new FakeDrive();
+            Device sender = new Device(base, "space-sender", spaceDrive);
+            Device receiver = new Device(base, "space-receiver", spaceDrive);
+            String unusual = "Download/Brazil, Sao Paulo - Parque Ibirapeura park /photo.jpg ";
+            String ordinary = "Download/Brazil, Sao Paulo - Parque Ibirapeura park/photo.jpg";
+            String dotted = "Download/another.folder./notes.txt";
+            sender.write(unusual, "trailing space");
+            sender.write(ordinary, "distinct regular name");
+            sender.write(dotted, "trailing dot");
+            sender.sync(); receiver.sync(); sender.sync();
+            check(receiver.files().equals(sender.files()) && receiver.files().size() == 3,
+                    "trailing spaces and dots survive two-device sync without renaming or collisions");
+            check("trailing space".equals(new String(Files.readAllBytes(new File(receiver.root, unusual).toPath())))
+                    && "distinct regular name".equals(new String(Files.readAllBytes(new File(receiver.root, ordinary).toPath()))),
+                    "names with and without trailing spaces are different files");
+            check(receiver.st.all().containsKey(unusual) && receiver.sync().isEmpty(),
+                    "exact filename preserved in sync history, next run unchanged");
+        }
         FakeDrive drive = new FakeDrive();
         Device pc = new Device(base, "pc", drive), phone = new Device(base, "phone", drive);
 

@@ -78,8 +78,7 @@ public class LocalFolder implements Sync.Local {
         if (kids == null) throw new IOException("Incomplete local scan: cannot list " + dir);
         for (File f : kids) {
             if (skipped(f.getName())) continue;
-            SafePaths.segment(f.getName());
-            String rel = prefix + f.getName();
+            String rel = SafePaths.child(prefix.isEmpty() ? "" : prefix.substring(0, prefix.length() - 1), f.getName());
             BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (before.isSymbolicLink()) throw new IOException("Incomplete scan: symbolic link " + rel);
             if (before.isDirectory()) { walk(f, rel + "/"); continue; }
