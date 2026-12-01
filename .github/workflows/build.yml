@@ -60,6 +60,8 @@ jobs:
           python -m pip install Pillow PySide6==6.8.3
           python tests/test_gallery.py
           python tests/test_photo_import.py
+          python tests/test_album_styles.py
+          python tests/test_media_details.py
           python tests/test_qt_desktop.py
       - name: Build PhotoSync-x.y.z.exe
         shell: bash

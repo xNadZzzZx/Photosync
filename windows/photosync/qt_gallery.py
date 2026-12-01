@@ -18,6 +18,9 @@ from .photo_import import import_album, import_media, is_media_path, MEDIA_EXTEN
 from .import_history import FILENAME as IMPORT_HISTORY, read_imports
 from .photo_actions import checked_media, trash_photo, recovery_path
 from .safe_paths import safe_join
+from .album_styles import read_styles, edit_style, style_value, album_key, EMPTY
+from .qt_album_style import AlbumAppearanceDialog
+from .qt_media_details import show_media_details
 
 SECTIONS=("Pictures","Videos","Favourites","Recently added","Imported","Albums","Screenshots")
 
@@ -263,8 +266,7 @@ class Viewer(QDialog):
             QMessageBox.warning(self,"PhotoSync",str(e))
 
     def details(self):
-        x=self.current
-        QMessageBox.information(self,"Details",f"{x.relative}\n{x.size:,} bytes\n{datetime.fromtimestamp(x.taken):%Y-%m-%d %H:%M}")
+        show_media_details(self,self.gallery.source,self.current)
 
     def play_pause(self):
         if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState:
@@ -300,6 +302,7 @@ class Gallery(QWidget):
         self.setAcceptDrops(True)
         self.items,self.visible=[],[]
         self.folder_dirs=set()
+        self.album_styles={}
         self.section="Pictures"
         self.album=""
         self.page=0
@@ -440,11 +443,14 @@ class Gallery(QWidget):
         if getattr(self.window(),"busy",False):
             QMessageBox.information(self,"PhotoSync","Finish the current operation before creating an album.")
             return
-        name,ok=QInputDialog.getText(self,"New album","Name of the new folder under Pictures:")
-        if ok:
-            self.make_album(name)
+        dialog=AlbumAppearanceDialog(self,creating=True)
+        try:
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                self.make_album(dialog.name.text(),dialog.appearance())
+        finally:
+            dialog.deleteLater()
 
-    def make_album(self,name):
+    def make_album(self,name,appearance=None):
         window=self.window()
         if getattr(window,"busy",False):
             return
@@ -453,6 +459,8 @@ class Gallery(QWidget):
                 raise ValueError("Save your PhotoSync settings before creating an album.")
             root=os.path.abspath(self.cli.load_config()["local_folder"])
             new_album_path(name)
+            if appearance is not None:
+                appearance=style_value(appearance)
         except (OSError,ValueError) as e:
             QMessageBox.warning(self,"PhotoSync",str(e))
             return
@@ -466,7 +474,7 @@ class Gallery(QWidget):
             if self.scan is None:
                 self.refresh()
             window.status.setText("Album ready · drop photos here to import directly into "+album)
-        window.work("Creating album…",lambda:create_album(self.cli,root,name),done)
+        window.work("Creating album…",lambda:create_album(self.cli,root,name,appearance),done)
 
     def start_import(self,paths,destination=None):
         window=self.window()
@@ -531,12 +539,14 @@ class Gallery(QWidget):
             if not os.path.isfile(self.cli.CONFIG):
                 self.status.setText("Save your sync settings first.")
                 return
-            path=os.path.abspath(self.cli.load_config()["local_folder"])
+            cfg=self.cli.load_config()
+            path=os.path.abspath(cfg["local_folder"])
             fav=os.path.join(self.cli.APP_DIR,"gallery-favourites.json")
             if path!=self.source or fav!=self.fav_file:
                 self.source,self.fav_file=path,fav
                 self.items,self.favourites=[],set()
                 self.folder_dirs=set()
+                self.album_styles={}
                 self.cache.clear()
                 self.album=""
                 self.page=0
@@ -557,15 +567,23 @@ class Gallery(QWidget):
                 except (OSError,sqlite3.Error) as e:
                     records={}
                     warning=" · Import history unavailable: "+str(e)
-                return scan_library(path,dates_db,album_dirs=folders,import_records=records),folders,warning
+                try:
+                    styles=read_styles(self.cli,cfg)
+                except (OSError,ValueError,TypeError,KeyError) as e:
+                    styles=None
+                    warning+=" · Album appearance unavailable: "+str(e)
+                return scan_library(path,dates_db,album_dirs=folders,import_records=records),folders,warning,styles
             self.scan=self.scan_tasks.submit(scan,self.loaded,self.failed)
         except Exception as e:
             self.failed(str(e))
 
     def loaded(self,result):
         self.scan=None
-        items,folders,warning=result
-        if set(items)!=set(self.items) or folders!=self.folder_dirs:
+        items,folders,warning,styles=result
+        changed=styles is not None and styles!=self.album_styles
+        if styles is not None:
+            self.album_styles=styles
+        if set(items)!=set(self.items) or folders!=self.folder_dirs or changed:
             self.items=items
             self.folder_dirs=folders
             self.render()
@@ -579,6 +597,7 @@ class Gallery(QWidget):
         self.scan=None
         self.items=[]
         self.folder_dirs=set()
+        self.album_styles={}
         self.render()
         self.status.setText("Gallery unavailable: "+error)
         self.emit_counts()
@@ -639,7 +658,13 @@ class Gallery(QWidget):
         by_added=self.section=="Recently added" or self.sort.currentText().startswith("Date added")
         group=self.group.currentText() if not is_albums and (by_imported or by_added or self.sort.currentText() in ("Newest first","Oldest first")) else "None"
         current=cards[self.page*self.PAGE:(self.page+1)*self.PAGE]
+        media_by_path={x.relative:x for x in self.items} if is_albums else {}
         for item,target,count in current:
+            appearance=self.album_styles.get(target,EMPTY) if is_albums else EMPTY
+            if is_albums and appearance.get("cover"):
+                cover=media_by_path.get(target+"/"+appearance["cover"])
+                if cover is not None and not cover.video:
+                    item=cover
             heading=date_group(item,group,by_added,by_imported) if item else ""
             if heading and heading!=last:
                 if col:
@@ -656,8 +681,14 @@ class Gallery(QWidget):
             tl.setSpacing(3)
             b=QPushButton("Empty album" if item is None else "▶ Video" if item.video else item.name.rpartition(".")[2].upper())
             b.setObjectName("Tile")
+            if is_albums and item is None and appearance.get("emoji"):
+                b.setText(appearance["emoji"]+"\nEmpty album")
             b.setFixedSize(side,side)
             b.setIconSize(QSize(side-3,side-3))
+            color=appearance.get("color","")
+            if color:
+                b.setStyleSheet("QPushButton#Tile { border:3px solid "+color+"; border-radius:8px; padding:2px; }")
+                b.setIconSize(QSize(max(1,side-10),max(1,side-10)))
             b.setToolTip(target if is_albums else item.relative)
             if is_albums:
                 b.setAcceptDrops(True)
@@ -665,9 +696,11 @@ class Gallery(QWidget):
                 b.installEventFilter(self)
             b.clicked.connect(lambda checked=False,t=target:self.open_card(t))
             tl.addWidget(b)
-            caption=(target.rsplit("/",1)[-1]+f" · {count:,}" if is_albums else
+            prefix=(appearance.get("emoji","")+"  ") if appearance.get("emoji") else ""
+            caption=(prefix+target.rsplit("/",1)[-1]+f" · {count:,}" if is_albums else
                      ("♥  " if item.relative in self.favourites else "")+item.name)
             label=title(caption[:max(12,side//7)],"Muted")
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setToolTip(target if is_albums else item.relative)
             label.setFixedWidth(side)
             tl.addWidget(label)
@@ -732,6 +765,8 @@ class Gallery(QWidget):
             add("Remove from favourites" if item.relative in self.favourites else "Add to favourites",
                 lambda:self.context_favourite(item),not busy)
             add("Details",lambda:self.photo_details(item))
+            if not item.video and item.album!="(Library root)":
+                add("Use as album cover",lambda:self.use_as_cover(item),not busy)
             menu.addSeparator()
             add("Delete to recycle bin…",lambda:self.delete_photo(item),not busy)
         else:
@@ -739,16 +774,68 @@ class Gallery(QWidget):
                 add("Open album",lambda:self.open_card(album))
                 add("Import into this album…",lambda:self.choose_import(album),not busy)
                 add("Open album in Explorer",lambda:self.open_album_folder(album))
+                if album!="(Library root)":
+                    add("Album colour and icon…",lambda:self.edit_appearance(album),not busy)
                 menu.addSeparator()
             else:
                 add("Import photos and videos…",self.choose_import,not busy)
                 if self.album:
                     add("Open album in Explorer",lambda:self.open_album_folder(self.album))
+                    if self.album!="(Library root)":
+                        add("Album colour and icon…",lambda:self.edit_appearance(self.album),not busy)
             add("New album…",self.prompt_new_album,not busy)
             add("Refresh",self.refresh)
             menu.addSeparator()
             add("Open PhotoSync recycle bin",self.open_photo_trash)
         return menu
+
+    def edit_appearance(self,album):
+        if getattr(self.window(),"busy",False):
+            return
+        try:
+            album_key(album)
+        except ValueError as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        pictures=[x.name for x in self.items if x.album==album and not x.video]
+        dialog=AlbumAppearanceDialog(self,album,self.album_styles.get(album),pictures)
+        try:
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                self.save_appearance(album,dialog.appearance())
+        finally:
+            dialog.deleteLater()
+
+    def use_as_cover(self,item):
+        if getattr(self.window(),"busy",False):
+            return
+        try:
+            checked_media(self.source,item)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        value=dict(self.album_styles.get(item.album,EMPTY))
+        value["cover"]=item.name
+        self.save_appearance(item.album,value)
+
+    def save_appearance(self,album,value):
+        window=self.window()
+        if getattr(window,"busy",False):
+            return
+        root=self.source
+        try:
+            value=style_value(value)
+        except ValueError as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
+            return
+        def done(style):
+            self.album_styles[album]=style
+            self.render()
+            if self.scan is not None:
+                self.import_refresh_pending=True
+            else:
+                self.refresh()
+            window.status.setText("Album appearance saved · shared at the next photo NAS sync")
+        window.work("Saving album appearance…",lambda:edit_style(self.cli,root,album,value),done)
 
     def context_favourite(self,item):
         try:
@@ -771,11 +858,7 @@ class Gallery(QWidget):
             v.deleteLater()
 
     def photo_details(self,item):
-        box=QMessageBox(QMessageBox.Icon.Information,"Photo details",
-            f"{item.relative}\n{item.size:,} bytes\n{datetime.fromtimestamp(item.taken):%Y-%m-%d %H:%M}",
-            QMessageBox.StandardButton.Ok,self)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.exec()
+        show_media_details(self,self.source,item)
 
     def open_album_folder(self,album):
         try:

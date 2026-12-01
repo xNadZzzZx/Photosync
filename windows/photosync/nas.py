@@ -23,6 +23,7 @@ import uuid
 from .engine import Entry
 from .safe_paths import relative, segment, child
 from .device_activity import DIRECTORY, valid_id, clean_record, source_for
+from . import album_styles
 
 QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
 QC_GLOBAL = "https://global.quickconnect.to/Serv.php"
@@ -623,6 +624,52 @@ class Nas:
                 json.dump(record, f, ensure_ascii=True)
             self._raw_upload(tmp, self._abs(DIRECTORY), identity + ".json", 0)
             self.activity_events.clear()
+        finally:
+            os.unlink(tmp)
+
+    def read_album_style_records(self):
+        if not self.sid:
+            self.connect()
+        try:
+            rows = self._list_dir(self._abs(album_styles.DIRECTORY))
+        except NasError as e:
+            if e.code == 408:
+                return {}
+            raise
+        records = {}
+        total = 0
+        for f in rows:
+            name = f.get("name", "")
+            if f.get("isdir") or not name.endswith(".json") or not valid_id(name[:-5]):
+                continue
+            if len(records) >= album_styles.MAX_DEVICES:
+                raise NasError("Too many album appearance records")
+            path = self._abs(album_styles.DIRECTORY + "/" + name)
+            r = self._raw("SYNO.FileStation.Download", "download",
+                          {"path": json.dumps([path]), "mode": "download"}, raw=True, timeout=120)
+            with r:
+                data = r.read(album_styles.MAX_BYTES + 1)
+            total += len(data)
+            if len(data) > album_styles.MAX_BYTES or total > 32 * 1024 * 1024:
+                raise NasError("Album appearance metadata exceeds the size limit")
+            raw = json.loads(data)
+            if isinstance(raw, dict) and raw.get("success") is False:
+                raise NasError("Could not read album appearance", raw.get("error", {}).get("code"))
+            records[name[:-5]] = album_styles.validate_record(raw, name[:-5])
+        return records
+
+    def write_album_style_record(self, record):
+        import tempfile
+        identity = record.get("id")
+        record = album_styles.validate_record(record, identity)
+        data = json.dumps(record, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        if len(data) > album_styles.MAX_BYTES:
+            raise NasError("Album appearance metadata exceeds the size limit")
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            self._raw_upload(tmp, self._abs(album_styles.DIRECTORY), identity + ".json", 0)
         finally:
             os.unlink(tmp)
 

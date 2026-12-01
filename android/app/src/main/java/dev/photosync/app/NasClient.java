@@ -756,6 +756,52 @@ public class NasClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
+    /** Separate appearance metadata. Older clients ignore this hidden directory. */
+    private static final String ALBUM_STYLES = ".photosync-album-styles";
+    public Map<String,JSONObject> readAlbumStyleRecords() throws IOException {
+        List<JSONObject> files;
+        try { files = listDir(abs(ALBUM_STYLES)); }
+        catch (NasException e) { if (e.code == 408) return new HashMap<>(); throw e; }
+        Map<String,JSONObject> result = new HashMap<>();
+        long total = 0;
+        for (JSONObject file : files) {
+            String name = file.optString("name");
+            if (file.optBoolean("isdir") || !name.matches("[0-9a-f]{32}\\.json")) continue;
+            if (result.size() >= 128) throw new IOException("Too many album appearance records");
+            HttpURLConnection h = open("SYNO.FileStation.Download","download",
+                    p("path",arr(abs(ALBUM_STYLES+"/"+name)),"mode","download"),120000);
+            try (InputStream in = h.getInputStream()) {
+                ByteArrayOutputStream data = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                for (int count; (count = in.read(buf)) != -1;) {
+                    total += count;
+                    if (data.size()+count > 8*1024*1024 || total > 32L*1024*1024)
+                        throw new IOException("Album appearance metadata exceeds the size limit");
+                    data.write(buf,0,count);
+                }
+                JSONObject record = new JSONObject(data.toString("UTF-8"));
+                if (!record.optBoolean("success",true))
+                    throw new NasException("Cannot read album appearance",errorCode(record));
+                result.put(name.substring(0,32),record);
+            } catch (org.json.JSONException e) { throw new IOException(e); }
+            finally { h.disconnect(); }
+        }
+        return result;
+    }
+
+    public void writeAlbumStyleRecord(JSONObject record) throws IOException {
+        String id = record.optString("id");
+        if (!id.matches("[0-9a-f]{32}") || !id.equals(activityId) || record.optInt("v") != 1)
+            throw new IOException("Invalid album appearance device");
+        byte[] data = record.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > 8*1024*1024) throw new IOException("Album appearance metadata exceeds the size limit");
+        File tmp = File.createTempFile("photosync-albums",".json");
+        try {
+            try (OutputStream out = new FileOutputStream(tmp)) { out.write(data); }
+            rawUpload(tmp,abs(ALBUM_STYLES),id+".json",0);
+        } finally { tmp.delete(); }
+    }
+
     @Override public void download(Sync.Entry e, File dest) throws IOException {
         HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(e.id), "mode", "download"), 900000);
         try {

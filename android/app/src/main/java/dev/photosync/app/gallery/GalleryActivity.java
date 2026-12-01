@@ -195,6 +195,7 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
 
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener statusListener = (sp, key) -> {
         if ("progress".equals(key) || "status".equals(key)) runOnUiThread(this::showStatus);
+        if (SharedAlbumStyles.KEY.equals(key)) runOnUiThread(this::render);
         if (key != null && key.startsWith("delete_pending_")) deletionBanner.post(this::updateDeletionWarning);
     };
 
