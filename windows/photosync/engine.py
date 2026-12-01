@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import posixpath
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -211,7 +212,12 @@ def execute(actions: list[Action], local, remote, state, device: str,
     The state stores the local file's SHA-256 and MD5."""
     counts: dict[str, int] = {}
 
+    def check_remote(path, expected):
+        if hasattr(remote, "assert_current"):
+            remote.assert_current(path, expected)
+
     def upload(path):
+        local.assert_current(path)
         e = local.entry(path)
         r = remote.upload(local.abspath(path), path, e.mtime)
         if not same_content(e, r):
@@ -243,23 +249,29 @@ def execute(actions: list[Action], local, remote, state, device: str,
             elif a.kind == "download":
                 download(a.path)
             elif a.kind == "delete_local":
+                check_remote(a.path, None)
                 local.trash(a.path)
                 state.remove(a.path)
             elif a.kind == "delete_remote":
+                local.assert_current(a.path)
                 remote.trash(a.path)
                 state.remove(a.path)
             elif a.kind == "move_local":
                 e = local.entry(a.path)
+                check_remote(a.path, None)
+                check_remote(a.dest, remote.entry(a.dest))
                 local.move(a.path, a.dest)
                 state.remove(a.path)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "move_remote":
+                local.assert_current(a.path)
+                local.assert_current(a.dest)
                 remote.move(a.path, a.dest)
                 state.remove(a.path)
                 e = local.entry(a.dest)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "conflict":
-                new = conflict_name(a.path, device, stamp)
+                new = conflict_name(a.path, device, stamp + "-" + uuid.uuid4().hex[:12])
                 local.move(a.path, new)
                 upload(new)
                 download(a.path)

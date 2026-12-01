@@ -38,38 +38,7 @@ public class SyncSettingsActivity extends Activity {
     private final java.util.List<Runnable> summaries = new java.util.ArrayList<>();
     private TextView statusIcon;
 
-    private void reviewDeletes() {
-        List<String> names = new ArrayList<>(), labels = new ArrayList<>();
-        for (String name : SyncWorker.DELETE_TARGETS) {
-            if (SyncWorker.pendingToken(this, name).isEmpty()) continue;
-            names.add(name);
-            labels.add(SyncWorker.pendingSummary(this, name).split("\n", 2)[0]);
-        }
-        if (names.isEmpty()) {
-            new android.app.AlertDialog.Builder(this).setTitle("No paused deletions")
-                    .setMessage("Run Preview first, or sync until a deletion plan is paused.")
-                    .setPositiveButton("OK", null).show();
-            return;
-        }
-        new android.app.AlertDialog.Builder(this).setTitle("Choose the paused sync target")
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    String name = names.get(which);
-                    String token = SyncWorker.pendingToken(this, name);
-                    String summary = SyncWorker.pendingSummary(this, name);
-                    new android.app.AlertDialog.Builder(this).setTitle("Approve this deletion plan?")
-                            .setMessage(summary + "\n\nOnly approve if these deletions are intended. "
-                                    + "The plan will be checked again before syncing.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Allow once", (dialog, w) -> {
-                                if (token.isEmpty() || !token.equals(SyncWorker.pendingToken(this, name))) {
-                                    toast("The plan changed. Review it again.");
-                                    return;
-                                }
-                                SyncWorker.approveDeletion(this, name, token);
-                                toast("Approved this plan - sync requested");
-                            }).show();
-                }).setNegativeButton("Cancel", null).show();
-    }
+    private void reviewDeletes() { DeletionReview.show(this, false); }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -103,6 +72,7 @@ public class SyncSettingsActivity extends Activity {
         addBtn(btns, Ui.button(this, "⟳  Sync now", true, v -> { save(); SyncWorker.runNow(this, false); toast("Syncing…"); }));
         addBtn(btns, Ui.button(this, "Preview", false, v -> { save(); SyncWorker.runNow(this, true); toast("Preview: see the log at the bottom"); }));
         top.addView(btns);
+        top.addView(Ui.button(this, "Review pending deletions", false, v -> reviewDeletes()));
 
         // ---- File access (only nags when it's missing)
         LinearLayout c = section(col, "📂", "File access", () -> android.os.Environment.isExternalStorageManager()
@@ -294,6 +264,10 @@ public class SyncSettingsActivity extends Activity {
         super.onResume();
         prefs.registerOnSharedPreferenceChangeListener(refresh);
         render();
+        if (getIntent().getBooleanExtra("review_deletes", false)) {
+            getIntent().removeExtra("review_deletes");
+            reviewDeletes();
+        }
     }
 
     @Override protected void onPause() {

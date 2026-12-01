@@ -80,6 +80,30 @@ class LocalFS:
     def entry(self, rel: str) -> Entry:
         return self.entries[rel]
 
+    def assert_current(self, rel):
+        """Check the actual bytes and path against the last scan, not the hash cache."""
+        if not os.path.isdir(self.root):
+            raise OSError("Storage unavailable: " + self.root)
+        path = self.abspath(rel)
+        expected = self.entries.get(rel)
+        try:
+            before = os.lstat(path)
+        except FileNotFoundError:
+            if expected is None:
+                return
+            raise OSError("Local file disappeared since scan: " + rel)
+        if expected is None or not stat.S_ISREG(before.st_mode):
+            raise OSError("Local path changed since scan: " + rel)
+        sha, md5 = hash_file(path)
+        after = os.lstat(path)
+        def signature(s):
+            return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+        if not stat.S_ISREG(after.st_mode) or signature(before) != signature(after):
+            raise OSError("Local file changed during verification: " + rel)
+        self.state.cache_hash(rel, after.st_size, after.st_mtime_ns, sha, md5)
+        if sha != expected.hash or after.st_size != expected.size or after.st_mtime != expected.mtime:
+            raise OSError("Local file changed since scan: " + rel)
+
     def temp_path(self, rel: str) -> str:
         parent = os.path.dirname(self.abspath(rel))
         os.makedirs(parent, exist_ok=True)
@@ -99,6 +123,7 @@ class LocalFS:
         if remote.mtime:
             os.utime(tmp, (remote.mtime, remote.mtime))
         dest = self.abspath(rel)
+        self.assert_current(rel)
         os.replace(tmp, dest)
         st = os.stat(dest)
         self.state.cache_hash(rel, st.st_size, st.st_mtime_ns, sha, md5)
@@ -109,7 +134,17 @@ class LocalFS:
     def move(self, src: str, dst: str):
         s, d = self.abspath(src), self.abspath(dst)
         os.makedirs(os.path.dirname(d), exist_ok=True)
-        os.replace(s, d)
+        if dst in self.entries:
+            raise OSError("Move destination already existed: " + dst)
+        self.assert_current(dst)
+        self.assert_current(src)
+        # On Windows rename refuses an existing destination; on POSIX use a
+        # no-clobber hard link then unlink, for moves within this filesystem.
+        if os.name == "nt":
+            os.rename(s, d)
+        else:
+            os.link(s, d)
+            os.unlink(s)
         e = self.entries.pop(src)
         st = os.stat(d)
         self.state.cache_hash(dst, st.st_size, st.st_mtime_ns, e.hash, e.md5)
@@ -117,10 +152,13 @@ class LocalFS:
 
     def trash(self, rel: str):
         p = self.abspath(rel)
+        self.assert_current(rel)
         if not (sys.platform == "win32" and _recycle(p)):
             base = self.trash_dir or os.path.join(self.root, ".photosync-trash")
             dest = os.path.join(base, time.strftime("%Y-%m-%d"), *rel.split("/"))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if os.path.lexists(dest):
+                dest = os.path.join(os.path.dirname(dest), uuid.uuid4().hex + "_" + os.path.basename(dest))
             shutil.move(p, dest)
         self.entries.pop(rel, None)
 

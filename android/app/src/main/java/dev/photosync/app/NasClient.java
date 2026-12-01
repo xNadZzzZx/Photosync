@@ -429,9 +429,35 @@ public class NasClient implements Sync.Remote {
         try {
             JSONObject f = call("SYNO.FileStation.List", "getinfo",
                     p("path", arr(nasPath), "additional", "[\"size\",\"time\"]")).getJSONArray("files").getJSONObject(0);
-            JSONObject a = f.optJSONObject("additional");
-            return new long[]{a.optLong("size", 0), a.optJSONObject("time").optLong("mtime", 0)};
+            JSONObject error = f.optJSONObject("error");
+            if (error != null) throw new NasException("NAS getinfo failed (" + error.optInt("code") + ")", error.optInt("code"));
+            if (f.optBoolean("isdir", false)) throw new IOException("Expected a file, found a folder: " + nasPath);
+            JSONObject a = f.getJSONObject("additional");
+            return new long[]{a.getLong("size"), a.getJSONObject("time").getLong("mtime")};
         } catch (org.json.JSONException | NullPointerException e) { throw new IOException("Unexpected NAS reply", e); }
+    }
+
+    /** Recheck a planned path against the NAS itself, bypassing cached checksums. */
+    @Override public void assertCurrent(String path, Sync.Entry expected) throws IOException {
+        String absolute = abs(path);
+        long[] before;
+        try { before = info(absolute); }
+        catch (NasException e) {
+            if (e.code == 408 && expected == null) return;
+            if (e.code == 408 && cache != null) cache.forgetRemote(path);
+            throw e;
+        }
+        if (expected == null) throw new IOException("NAS path appeared since scan: " + path);
+        String actual = md5Of(absolute);
+        long[] after = info(absolute);
+        if (!Arrays.equals(before, after) || !actual.matches("[0-9a-f]{32}"))
+            throw new IOException("NAS file changed during verification: " + path);
+        if (cache != null) cache.cacheRemoteMd5(path, after[0], after[1], actual);
+        if (expected.size != after[0] || expected.mtimeMs / 1000 != after[1] || !actual.equals(expected.md5)) {
+            entries.put(path, new Sync.Entry("md5:" + actual, after[0], after[1] * 1000, absolute, actual));
+            indexChanged = true;
+            throw new IOException("NAS file changed since scan: " + path);
+        }
     }
 
     // ------------------------------------------------------------------ Remote
@@ -515,11 +541,14 @@ public class NasClient implements Sync.Remote {
         String expected = localMd5(file);
         if (file.length() != size || file.lastModified() != originalMtime)
             throw new IOException("Local file changed while preparing upload: " + rel);
+        Sync.Entry previous = entries.get(rel);
+        if (previous != null) assertCurrent(rel, previous);
         // Invalidate the old fingerprint before writing: an unsuccessful upload may have changed the remote.
         if (cache != null) cache.forgetRemote(rel);
         entries.remove(rel);
         indexChanged = true;
-        rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs);
+        // New names must not overwrite a file created after this scan.
+        rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs, previous != null);
         long[] si = info(nasPath);
         if (si[0] != size)
             throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + size + " bytes)", 0);
@@ -537,8 +566,12 @@ public class NasClient implements Sync.Remote {
     }
 
     private void rawUpload(File file, String dir, String name, long mtimeMs) throws IOException {
+        rawUpload(file, dir, name, mtimeMs, true);
+    }
+
+    private void rawUpload(File file, String dir, String name, long mtimeMs, boolean overwrite) throws IOException {
         Map<String, String> fields = form("SYNO.FileStation.Upload", "upload",
-                p("path", dir, "create_parents", "true", "overwrite", "true"));
+                p("path", dir, "create_parents", "true", "overwrite", String.valueOf(overwrite)));
         fields.remove("_sid");
         if (mtimeMs > 0) fields.put("mtime", String.valueOf(mtimeMs));
         String boundary = "----PhotoSync" + UUID.randomUUID().toString().replace("-", "");
@@ -568,7 +601,7 @@ public class NasClient implements Sync.Remote {
         finally { c.disconnect(); }
         if (!res.optBoolean("success", false)) {
             int code = errorCode(res);
-            if (SESSION_LOST.contains(code)) { login(); rawUpload(file, dir, name, mtimeMs); return; }
+            if (SESSION_LOST.contains(code)) { login(); rawUpload(file, dir, name, mtimeMs, overwrite); return; }
             throw new NasException("Upload to NAS failed (" + code + ")", code);
         }
     }
@@ -626,7 +659,7 @@ public class NasClient implements Sync.Remote {
 
     /** Writes the fingerprint list (call after a sync). */
     public void saveIndex() throws IOException {
-        if (!indexChanged || entries.isEmpty()) return;
+        if (!indexChanged) return;
         JSONObject files = new JSONObject();
         try {
             for (Map.Entry<String, Sync.Entry> e : entries.entrySet()) {
@@ -680,12 +713,15 @@ public class NasClient implements Sync.Remote {
     }
 
     @Override public void trash(String path) throws IOException {
-        Sync.Entry e = entries.remove(path);
-        indexChanged = true;
+        Sync.Entry e = entries.get(path);
+        if (e == null) throw new IOException("Missing planned NAS deletion: " + path);
         if (tomb == null) loadIndex();
-        if (e.md5 != null)                       // remember it, so a newly added device doesn't upload it again
-            tomb.put(path, new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)});
+        assertCurrent(path, e);
         task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
+        entries.remove(path);
+        indexChanged = true;
+        if (e.md5 != null)                       // record only a successful deletion
+            tomb.put(path, new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)});
         if (cache != null) cache.forgetRemote(path);
     }
 
@@ -696,6 +732,9 @@ public class NasClient implements Sync.Remote {
         String dstPath = abs(dst);
         int j = dstPath.lastIndexOf('/');
         String dstDir = dstPath.substring(0, j), dstName = dstPath.substring(j + 1);
+        if (entries.containsKey(dst)) throw new IOException("NAS move destination already existed: " + dst);
+        assertCurrent(dst, null);
+        assertCurrent(src, e);
         String cur = e.id;
         if (!dstDir.equals(srcDir)) {
             mkdirs(dstDir);
@@ -703,8 +742,10 @@ public class NasClient implements Sync.Remote {
                     "overwrite", "false", "remove_src", "true"));
             cur = dstDir + "/" + srcName;
         }
-        if (!dstName.equals(srcName))
+        if (!dstName.equals(srcName)) {
+            assertCurrent(dst, null);
             call("SYNO.FileStation.Rename", "rename", p("path", arr(cur), "name", arr(dstName)));
+        }
         long[] si = info(dstPath);
         if (cache != null) { cache.forgetRemote(src); cache.cacheRemoteMd5(dst, si[0], si[1], e.md5); }
         entries.remove(src);

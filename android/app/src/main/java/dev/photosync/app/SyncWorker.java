@@ -32,15 +32,20 @@ public class SyncWorker extends Worker {
     static final String CHANNEL = "sync";
     static final String KEY_DELETE_TARGET = "delete_target", KEY_DELETE_TOKEN = "delete_token",
             KEY_DELETE_TIME = "delete_approved_at";
-    static final String[] DELETE_TARGETS = {"google", "nas", "drivefiles", "nasfiles"};
+    public static final String[] DELETE_TARGETS = {"google", "nas", "drivefiles", "nasfiles"};
     private static final long APPROVAL_MAX_AGE = 15 * 60_000L;
 
-    static String pendingToken(Context c, String name) {
+    public static String pendingToken(Context c, String name) {
         return prefs(c).getString("delete_pending_token_" + name, "");
     }
 
-    static String pendingSummary(Context c, String name) {
+    public static String pendingSummary(Context c, String name) {
         return prefs(c).getString("delete_pending_summary_" + name, "");
+    }
+
+    public static boolean hasPendingDeletes(Context c) {
+        for (String name : DELETE_TARGETS) if (!pendingToken(c, name).isEmpty()) return true;
+        return false;
     }
 
     private static void clearPending(Context c, String name) {
@@ -161,7 +166,8 @@ public class SyncWorker extends Worker {
                 .setInputData(input)
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build();
-        WorkManager.getInstance(c).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, r);
+        String target = input.getString(KEY_DELETE_TARGET);
+        WorkManager.getInstance(c).enqueueUniqueWork(target == null ? NOW : NOW + "-approval-" + target, ExistingWorkPolicy.KEEP, r);
     }
 
     private boolean approved(Context c, String name, String token) {
@@ -186,7 +192,7 @@ public class SyncWorker extends Worker {
     // ------------------------------------------------------------------ work
     @NonNull @Override public Result doWork() {
         Context c = getApplicationContext();
-        if (!LOCK.tryLock()) return Result.success();   // a sync is already running
+        if (!LOCK.tryLock()) return getInputData().getString(KEY_DELETE_TARGET) != null ? Result.retry() : Result.success();   // a sync is already running
         try {
             if (!Environment.isExternalStorageManager()) {
                 status(c, "Needs \"All files access\" - open Sync settings");
@@ -568,6 +574,7 @@ public class SyncWorker extends Worker {
     public static void ensureChannel(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Photo sync", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("sync-review", "Deletion approval required", NotificationManager.IMPORTANCE_HIGH));
     }
 
     /** {upload=3, delete_remote=9} -> "3 uploaded, 9 deleted on the NAS (in its Recycle Bin)" */
@@ -623,7 +630,12 @@ public class SyncWorker extends Worker {
 
     private static void notifyUser(Context c, String title, String text) {
         ensureChannel(c);
-        Notification n = new Notification.Builder(c, CHANNEL)
+        android.content.Intent intent = new android.content.Intent(c, SyncSettingsActivity.class)
+                .putExtra("review_deletes", true);
+        android.app.PendingIntent open = android.app.PendingIntent.getActivity(c, 201, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(c, "sync-review")
+                .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
                 .setContentTitle(title).setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text)).build();

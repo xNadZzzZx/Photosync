@@ -93,6 +93,8 @@ public final class Sync {
         Map<String, Entry> scan() throws IOException;
         Entry entry(String path);
         File file(String path);
+        /** Verify the on-device path against the inventory, bypassing cached hashes. */
+        void assertCurrent(String path) throws IOException;
         File tempFile(String path) throws IOException;
         Entry finishDownload(File tmp, String path, Entry remote) throws IOException;
         void move(String src, String dst) throws IOException;
@@ -106,6 +108,8 @@ public final class Sync {
         void download(Entry e, File dest) throws IOException;
         void trash(String path) throws IOException;
         void move(String src, String dst) throws IOException;
+        /** Optional live verification; NAS checks actual bytes and path existence. */
+        default void assertCurrent(String path, Entry expected) throws IOException {}
     }
 
     public interface Log { void line(String s); }
@@ -280,18 +284,26 @@ public final class Sync {
                     case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }
                     case "upload": upload(local, remote, state, a.path); break;
                     case "download": download(local, remote, state, a.path); break;
-                    case "delete_local": local.trash(a.path); state.remove(a.path); break;
-                    case "delete_remote": remote.trash(a.path); state.remove(a.path); break;
+                    case "delete_local":
+                        remote.assertCurrent(a.path, null);
+                        local.trash(a.path); state.remove(a.path); break;
+                    case "delete_remote":
+                        local.assertCurrent(a.path);
+                        remote.trash(a.path); state.remove(a.path); break;
                     case "move_local": {
                         Entry e = local.entry(a.path);
+                        remote.assertCurrent(a.path, null);
+                        remote.assertCurrent(a.dest, remote.entry(a.dest));
                         local.move(a.path, a.dest); state.remove(a.path); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "move_remote": {
+                        local.assertCurrent(a.path);
+                        local.assertCurrent(a.dest);
                         remote.move(a.path, a.dest); state.remove(a.path);
                         Entry e = local.entry(a.dest); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "conflict": {
-                        String renamed = conflictName(a.path, device, stamp);
+                        String renamed = conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
                         local.move(a.path, renamed);
                         upload(local, remote, state, renamed);
                         download(local, remote, state, a.path);
@@ -312,6 +324,7 @@ public final class Sync {
     }
 
     private static void upload(Local local, Remote remote, StateStore state, String path) throws IOException {
+        local.assertCurrent(path);
         Entry e = local.entry(path);
         Entry r = remote.upload(local.file(path), path, e.mtimeMs);
         if (!sameContent(e, r)) throw new IOException("hash mismatch after upload");

@@ -164,6 +164,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def List_getinfo(self, p):
         out = []
         for x in _paths(p["path"]):
+            if x in DIRS:
+                out.append({"name": x.rsplit("/", 1)[1], "path": x, "isdir": True})
+                continue
+            if x not in FILES:
+                out.append({"path": x, "error": {"code": 408}})
+                continue
             f = FILES[x]
             out.append({"name": x.rsplit("/", 1)[1], "path": x, "isdir": False,
                         "additional": {"size": len(f["data"]), "time": {"mtime": f["mtime"]}}})
@@ -251,7 +257,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def Rename_rename(self, p):
         for x, name in zip(_paths(p["path"]), _paths(p["name"])):
-            FILES[x.rsplit("/", 1)[0] + "/" + name] = FILES.pop(x)
+            dest = x.rsplit("/", 1)[0] + "/" + name
+            if dest in FILES or dest in DIRS:
+                return self.err(414)
+            FILES[dest] = FILES.pop(x)
         return self.ok({"files": []})
 
 
