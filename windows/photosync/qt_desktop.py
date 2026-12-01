@@ -1,16 +1,59 @@
 """Modern Windows shell, matching PhotoSync's Android palette and navigation."""
 import os
+from datetime import datetime
 from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
     QHBoxLayout,QInputDialog,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
-    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget)
+    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView)
 from .qt_common import Tasks,stylesheet,title,button
 from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
+from .device_activity import device_label
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 
-ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Albums":"▤","Screenshots":"▣",
+ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recently added":"◷","Imported":"↓","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
+
+def deletion_confirmation(parent, review):
+    """Require explicit acknowledgment before approving the exact reviewed plan."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("Confirm known deletions")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    total = review.local_count + review.remote_count
+    box.setText(f"{total:,} file deletions need your confirmation — {review.library}")
+    explanation = [
+        f"Connected library: {review.target}",
+        "",
+        review.summary,
+        "",
+    ]
+    if review.local_count:
+        explanation.append(f"Files no longer present in {review.target} will be removed from this PC. "
+                           "PhotoSync will move the local copies to the recycle bin or recovery folder.")
+    if review.remote_count:
+        explanation.append(f"Files deleted on this PC will be removed from {review.target}. "
+                           "These deletions can also synchronize to your other devices.")
+    if review.sources:
+        explanation.extend(("", "Reported deletion source(s):"))
+        explanation.extend(f"{name}: {count:,} files" for name,count in review.sources[:8])
+        if len(review.sources)>8:
+            explanation.append("More sources in Show Details.")
+    explanation.extend(("", "Continue only if you recognize these deletions and want to apply them. "
+                        "The exact list will be checked again before synchronization."))
+    box.setInformativeText("\n".join(explanation))
+    box.setDetailedText("\n".join(review.paths))
+    acknowledge = QCheckBox("I recognize these deletions and want to apply them.")
+    box.setCheckBox(acknowledge)
+    confirm = box.addButton("Confirm deletions and sync", QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    cancel.setText("Cancel — do not apply")
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    confirm.setEnabled(False)
+    acknowledge.toggled.connect(confirm.setEnabled)
+    return box, confirm, acknowledge
+
 
 class Window(QMainWindow):
     def __init__(self,cli,app):
@@ -25,6 +68,7 @@ class Window(QMainWindow):
         self.busy=False
         self.tasks=Tasks(self,1)
         self.fields={}
+        self.browse_buttons=[]
         self.actions=[]
         self.cfg=cli.load_config()
         if not os.path.isfile(cli.CONFIG):
@@ -155,7 +199,7 @@ class Window(QMainWindow):
         cl.addWidget(self.bg)
         row=QHBoxLayout()
         for label,fn,role in (("Preview",lambda:self.run_sync(True),""),("Sync now",lambda:self.run_sync(False),"Primary"),
-                              ("Review large deletes",lambda:self.run_sync(True,review=True),""),
+                              ("Review & confirm deletions",lambda:self.run_sync(True,review=True),""),
                               ("Start background",self.start_background,""),("Pause background",self.pause_background,"")):
             b=button(label,fn,role)
             self.actions.append(b)
@@ -212,14 +256,15 @@ class Window(QMainWindow):
             return
         self.busy=True
         self.status.setText(label)
-        for w in self.actions:
+        # Keep the tabs and their contents visible; only disable editing and actions.
+        controls=list(self.actions)+list(self.fields.values())+self.browse_buttons
+        enabled=[(w,w.isEnabled()) for w in controls]
+        for w,_ in enabled:
             w.setEnabled(False)
-        self.settings_tabs.setEnabled(False)
         def finish():
             self.busy=False
-            self.settings_tabs.setEnabled(True)
-            for w in self.actions:
-                w.setEnabled(True)
+            for w,was_enabled in enabled:
+                w.setEnabled(was_enabled)
         def ok(value):
             finish()
             self.status.setText("Completed")
@@ -263,25 +308,25 @@ class Window(QMainWindow):
 
     def review_deletions(self,pending):
         if not pending:
-            QMessageBox.information(self,"Large deletions","No large deletion plan was found. Check Preview and the activity log.")
+            QMessageBox.information(self,"Review deletions",
+                "There are no large deletion plans waiting for confirmation. See the activity log for the preview.")
             return
         names=list(pending)
-        labels=[pending[name][0]+" ["+name+"]" for name in names]
-        selected,ok=QInputDialog.getItem(self,"Choose deletion target","Approve one target:",labels,0,False)
-        if not ok:
-            return
-        name=names[labels.index(selected)]
-        label,token,summary,paths=pending[name]
-        box=QMessageBox(self)
-        box.setWindowTitle("Approve this deletion plan?")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText(label+"\n"+summary)
-        box.setInformativeText("Only approve intentional deletions. The exact plan will be checked again before syncing.")
-        box.setDetailedText("\n".join(paths))
-        box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        if box.exec()==QMessageBox.StandardButton.Yes:
-            self.run_sync(False,approved_plan=(name,token))
+        if len(names)==1:
+            name=names[0]
+        else:
+            labels=[f"{pending[n].library} — {pending[n].target} "
+                    f"({pending[n].local_count + pending[n].remote_count:,} deletions)" for n in names]
+            selected,ok=QInputDialog.getItem(self,"Review deletions",
+                "Choose the library whose deletions you recognize:",labels,0,False)
+            if not ok:
+                return
+            name=names[labels.index(selected)]
+        review=pending[name]
+        box,confirm,acknowledge=deletion_confirmation(self,review)
+        box.exec()
+        if box.clickedButton() is confirm and acknowledge.isChecked():
+            self.run_sync(False,approved_plan=(name,review.token))
 
     def start_background(self):
         auto=self.autostart.isChecked()
@@ -359,6 +404,7 @@ class Window(QMainWindow):
                 e.setText(p)
             browse_button=button("Browse…",pick)
             row.addWidget(browse_button)
+            self.browse_buttons.append(browse_button)
             form.addRow(label,wrap)
             if key=="data_dir" and not self.cli.can_choose_data_dir():
                 e.setReadOnly(True)
@@ -423,10 +469,56 @@ class Window(QMainWindow):
         self.field(pf,"files_proton_folder","Proton FoneSync folder")
         cl.addStretch()
         self.settings_tabs.addTab(cloud,"Cloud accounts")
+        self.settings_tabs.addTab(self.build_devices(),"Devices")
         save=button("Save settings",self.save,"Primary")
         self.actions.append(save)
         l.addWidget(save,0,Qt.AlignmentFlag.AlignRight)
         return page
+
+    def build_devices(self):
+        page=QWidget()
+        l=QVBoxLayout(page)
+        l.addWidget(title("Registered devices","Heading"))
+        note=title("Devices running the updated PhotoSync report their name, last NAS contact and recorded deletions. Older clients and deletions outside PhotoSync may have an unknown source. These records are informational, not access permissions.","Muted")
+        note.setWordWrap(True)
+        l.addWidget(note)
+        self.device_table=QTableWidget(0,5)
+        self.device_table.setHorizontalHeaderLabels(["Device","Platform","Library","Last reported","Recorded deletions"])
+        self.device_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.device_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.device_table.verticalHeader().hide()
+        self.device_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.device_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeMode.ResizeToContents)
+        l.addWidget(self.device_table,1)
+        self.device_status=title("Select Refresh devices to read the saved NAS libraries.","Muted")
+        self.device_status.setWordWrap(True)
+        l.addWidget(self.device_status)
+        refresh=button("Refresh devices",self.refresh_devices,"Primary")
+        self.actions.append(refresh)
+        l.addWidget(refresh,0,Qt.AlignmentFlag.AlignRight)
+        return page
+
+    def refresh_devices(self):
+        def task():
+            return self.cli.registered_devices(self.saved_config())
+        def done(result):
+            rows,errors=result
+            self.device_table.setRowCount(len(rows))
+            for i,record in enumerate(sorted(rows,key=lambda x:(x["name"].casefold(),x["library"]))):
+                try:
+                    seen=datetime.fromtimestamp(record["seen"]).strftime("%Y-%m-%d %H:%M")
+                except (ValueError,OverflowError,OSError):
+                    seen="Unknown"
+                values=(record["name"]+" · "+record["id"][:8],record["platform"],record["library"],seen,str(len(record["deleted"])))
+                for j,value in enumerate(values):
+                    self.device_table.setItem(i,j,QTableWidgetItem(value))
+            message=f"{len({r['id'] for r in rows}):,} reported device(s) across the enabled NAS libraries."
+            if not rows:
+                message+=" Updated clients appear after their next NAS sync."
+            if errors:
+                message+=" Some libraries could not be read: "+"; ".join(errors)
+            self.device_status.setText(message)
+        self.work("Reading registered NAS devices…",task,done)
 
     def collect(self):
         c=dict(self.cli.load_config())

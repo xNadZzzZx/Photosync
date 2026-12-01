@@ -622,6 +622,8 @@ public class NasClient implements Sync.Remote {
 
     /** rel -> {size, md5, unix time} of files deleted (into the NAS Recycle Bin), from all devices. */
     private Map<String, String[]> tomb;
+    private String activityId = "", activityName = "Android";
+    private final Map<String, String[]> activityEvents = new HashMap<>();
 
     private JSONObject readIndex() {
         try {
@@ -690,6 +692,70 @@ public class NasClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
+    /** Advisory per-installation metadata, separate from the shared fingerprint index. */
+    public void enableActivity(String id, String name) {
+        if (id != null && id.matches("[0-9a-f]{32}")) {
+            activityId = id;
+            activityName = name == null ? "Android" : name.substring(0, Math.min(100, name.length()));
+        }
+    }
+
+    private JSONObject readActivity() throws IOException {
+        String path = abs(".photosync-devices/" + activityId + ".json");
+        HttpURLConnection h = open("SYNO.FileStation.Download", "download",
+                p("path", arr(path), "mode", "download"), 120000);
+        try (InputStream in = h.getInputStream()) {
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) != -1;) {
+                if (data.size() + n > 8 * 1024 * 1024) throw new IOException("Device activity record too large");
+                data.write(buf, 0, n);
+            }
+            JSONObject record = new JSONObject(data.toString("UTF-8"));
+            if (!record.optBoolean("success", true)) {
+                if (errorCode(record) == 408) return null;
+                throw new IOException("Cannot read device activity");
+            }
+            if (record.optInt("v") != 1 || !activityId.equals(record.optString("id")))
+                throw new IOException("Invalid device activity record");
+            return record;
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+        finally { h.disconnect(); }
+    }
+
+    public void publishActivity() throws IOException {
+        if (activityId.isEmpty() || sid == null) return;
+        try {
+            JSONObject old = readActivity();
+            Map<String, String[]> events = old == null ? new HashMap<>() : rows(old.optJSONObject("deleted"));
+            events.putAll(activityEvents);
+            long now = System.currentTimeMillis() / 1000;
+            List<Map.Entry<String, String[]>> retained = new ArrayList<>();
+            for (Map.Entry<String, String[]> row : events.entrySet()) {
+                try {
+                    long t = Long.parseLong(row.getValue()[2]);
+                    if (t >= now - 180L * 86400 && t <= now + 86400
+                            && Long.parseLong(row.getValue()[0]) >= 0
+                            && row.getValue()[1].matches("[0-9a-fA-F]{32}")) retained.add(row);
+                } catch (NumberFormatException ignored) {}
+            }
+            retained.sort((a,b) -> Long.compare(Long.parseLong(b.getValue()[2]), Long.parseLong(a.getValue()[2])));
+            JSONObject deleted = new JSONObject();
+            for (int i=0; i<Math.min(10000, retained.size()); i++) {
+                Map.Entry<String, String[]> e = retained.get(i);
+                deleted.put(e.getKey(), new JSONArray().put(e.getValue()[0]).put(e.getValue()[1]).put(e.getValue()[2]));
+            }
+            JSONObject root = new JSONObject().put("v",1).put("id",activityId).put("name",activityName)
+                    .put("platform","Android").put("seen",now).put("deleted",deleted);
+            File tmp = File.createTempFile("photosync-device", ".json");
+            try {
+                try (OutputStream o = new FileOutputStream(tmp)) { o.write(root.toString().getBytes(StandardCharsets.UTF_8)); }
+                rawUpload(tmp, abs(".photosync-devices"), activityId + ".json", 0);
+                activityEvents.clear();
+            } finally { tmp.delete(); }
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
     @Override public void download(Sync.Entry e, File dest) throws IOException {
         HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(e.id), "mode", "download"), 900000);
         try {
@@ -722,8 +788,11 @@ public class NasClient implements Sync.Remote {
         task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
         entries.remove(path);
         indexChanged = true;
-        if (e.md5 != null)                       // record only a successful deletion
-            tomb.put(path, new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)});
+        if (e.md5 != null) {
+            String[] event = new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)};
+            tomb.put(path, event);
+            if (!activityId.isEmpty()) activityEvents.put(path, event);
+        }
         if (cache != null) cache.forgetRemote(path);
     }
 

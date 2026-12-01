@@ -45,6 +45,9 @@ class CliTest(unittest.TestCase):
                 pending = {}
                 cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None, approval_requests=pending)
                 self.assertEqual(set(pending), {"nas", "nasfiles"})
+                self.assertEqual((pending["nas"].local_count, pending["nas"].remote_count), (0, 2))
+                self.assertEqual(pending["nasfiles"].library, "FoneSync")
+                self.assertEqual(pending["nas"].target, "Synology NAS")
                 stale = pending["nas"][1]
                 os.unlink(os.path.join(photo, "2.jpg"))
                 with self.assertRaises(MassDeleteError):

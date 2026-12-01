@@ -39,44 +39,55 @@ def checked_source(root, item):
     return full
 
 
-def move_to_trash(cli, source_root, item):
-    """Move one selected file on the same volume under the engine's sync lock.
+def move_many_to_trash(cli, source_root, items):
+    """Preflight every selected file, then move under one sync lock.
 
-    The sync engine excludes dot directories, and its unchanged history will
-    detect an ordinary local deletion on the next pass. Never purge the bin.
+    No permanent deletion or database modification. If an OS operation fails
+    mid-batch, stop and return exactly which files moved and which did not.
     """
+    items=list(items)
+    if not items:
+        return {}, []
+    if len({item.relative for item in items}) != len(items):
+        raise ValueError("Duplicate files in the selection.")
     with cli.Lock() as lock:
         if lock is None:
             raise OSError("Synchronization is running. Try again when the current pass finishes.")
-        cfg = cli.load_config()
+        cfg=cli.load_config()
         if not os.path.isfile(cli.CONFIG) or not cfg["files_enabled"]:
             raise ValueError("FoneSync is not enabled.")
-        root = os.path.abspath(cfg["files_local_folder"])
-        if os.path.normcase(root) != os.path.normcase(os.path.abspath(source_root)):
+        root=os.path.abspath(cfg["files_local_folder"])
+        if os.path.normcase(root)!=os.path.normcase(os.path.abspath(source_root)):
             raise ValueError("The FoneSync folder changed. Refresh the library.")
-        dest = trash_path(root)
-        full = checked_source(root, item)
-        os.makedirs(dest, exist_ok=True)
+        dest=trash_path(root)
+        for item in items:
+            checked_source(root,item)
+        os.makedirs(dest,exist_ok=True)
         if is_link(dest):
             raise OSError("FoneSync recycle bin is a link.")
-        # Each deletion gets a unique directory with the original relative path.
-        # os.replace is atomic on the same volume; do not fall back to copy/delete.
-        batch = tempfile.mkdtemp(prefix="deleted-", dir=dest)
-        target = os.path.join(batch, *item.relative.split("/"))
-        try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            full = checked_source(root, item)
-            os.replace(full, target)
-        except Exception:
-            # Leave no file behind if the move failed. Do not recursively delete.
-            parent = os.path.dirname(target)
-            while parent != dest:
-                try:
-                    os.rmdir(parent)
-                except OSError:
-                    break
-                if parent == batch:
-                    break
-                parent = os.path.dirname(parent)
-            raise
-        return target
+        batch=tempfile.mkdtemp(prefix="deleted-",dir=dest)
+        moved={}
+        errors=[]
+        for item in items:
+            try:
+                full=checked_source(root,item)
+                target=os.path.join(batch,*item.relative.split("/"))
+                os.makedirs(os.path.dirname(target),exist_ok=True)
+                os.replace(full,target)
+                moved[item.relative]=target
+            except (OSError,ValueError) as e:
+                errors.append(f"{item.relative}: {e}")
+                break
+        if not moved:
+            try:
+                os.rmdir(batch)
+            except OSError:
+                pass
+        return moved,errors
+
+
+def move_to_trash(cli,source_root,item):
+    moved,errors=move_many_to_trash(cli,source_root,[item])
+    if errors:
+        raise OSError(errors[0])
+    return moved[item.relative]
