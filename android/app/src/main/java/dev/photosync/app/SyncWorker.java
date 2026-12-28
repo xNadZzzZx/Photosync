@@ -416,6 +416,7 @@ public class SyncWorker extends Worker {
         String first = okRemotes.keySet().iterator().next();
         SqliteState hashes = new SqliteState(c, first);
         int back = 0, freed = 0, failed = 0;
+        NasClient verifier = null;
         long freedBytes = 0;
         List<File> changed = new ArrayList<>();
         try {
@@ -457,6 +458,16 @@ public class SyncWorker extends Worker {
                 File f = lf.file(p);
                 long size = f.length();
                 Sync.Remote nr = okRemotes.get("nas"), gr = okRemotes.get("google");
+                if (nr != null) {
+                    if (verifier == null) verifier = Prefs.nas(c, null, null).connect();
+                    try {
+                        verifier.verifyBeforeOffload(f, L.get(p), nr.entry(p));
+                    } catch (IOException ex) {
+                        failed++;
+                        log(c, "Kept " + p + ": " + ex.getMessage());
+                        continue;
+                    }
+                }
                 String ext = MediaRepo.ext(f.getName());
                 boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
                         || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");
@@ -465,8 +476,10 @@ public class SyncWorker extends Worker {
                 }
             }
         } catch (IOException e) {
+            failed++;
             log(c, "Keep on this device: " + e.getMessage());
         } finally {
+            if (verifier != null) verifier.logout();
             hashes.close();
             progress(c, "", 0, 0);
             if (!changed.isEmpty()) scanMedia(c, changed);

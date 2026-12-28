@@ -66,6 +66,13 @@ class DesktopTest(unittest.TestCase):
             window=Window(cli,self.app)
             window.show()
             try:
+                with patch.object(cli, "background_pid", return_value=None), patch.object(cli, "make_nas") as nas:
+                    nas.return_value.inventory.return_value=[]
+                    window.verify_everything()
+                    self.wait_for(lambda:not window.busy)
+                    self.assertIn("Missing on NAS · DCIM/Camera/phone.jpg",window.log_view.toPlainText())
+                    self.assertIn("Missing on NAS · Documents/note.txt",window.log_view.toPlainText())
+                    self.assertEqual(nas.return_value.logout.call_count,2)
                 self.wait_for(lambda:len(window.gallery.items)==1)
                 self.assertEqual(window.gallery.items[0].relative,"DCIM/Camera/phone.jpg")
                 self.wait_for(lambda:len(window.gallery.cache)>0)

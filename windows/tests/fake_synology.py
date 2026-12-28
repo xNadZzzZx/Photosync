@@ -185,6 +185,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in FILES and p.get("overwrite") not in ("true", "overwrite"):
             return self.err(414)
         mtime = int(p["mtime"]) // 1000 if p.get("mtime") else int(time.time())
+        if CFG.get("damage_upload") and data:
+            data = bytes([data[0] ^ 1]) + data[1:]
         FILES[path] = {"data": data, "mtime": mtime}
         return self.ok()
 
@@ -193,6 +195,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path not in FILES:
             return self.err(408)
         data = FILES[path]["data"]
+        if CFG.get("damage_download") and data:
+            data = bytes([data[0] ^ 1]) + data[1:]
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))

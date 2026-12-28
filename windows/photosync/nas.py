@@ -323,13 +323,13 @@ class Nas:
         return int(f["additional"]["size"]), int(f["additional"]["time"]["mtime"])
 
     # ------------------------------------------------------------------ Remote interface
-    def list_all(self) -> dict:
+    def inventory(self, create=False):
         if not self.sid:
             self.connect()
         try:
             self._list_dir(self.folder)
         except NasError as e:
-            if e.code != 408:
+            if not create or e.code != 408:
                 raise
             self._mkdirs(self.folder)
         found = []            # (rel, size, mtime)
@@ -346,6 +346,10 @@ class Nas:
                 else:
                     a = f.get("additional", {})
                     found.append((rel, int(a.get("size", 0)), int(a.get("time", {}).get("mtime", 0))))
+        return found
+
+    def list_all(self) -> dict:
+        found = self.inventory(create=True)
         md5s = {}
         idx = None
         for x in found:
@@ -392,10 +396,11 @@ class Nas:
         size = os.path.getsize(local_path)
         self._raw_upload(local_path, nas_dir, name, mtime)
         nsize, nmtime = self._info(nas_path)
-        # the upload succeeded; same size = same file (NAS MD5 tasks are slow and DSM sometimes loses them)
         if nsize != size:
             raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
-        md5 = _local_md5(local_path)
+        md5 = self.md5_of(nas_path)
+        if md5 != _local_md5(local_path):
+            raise NasError("NAS upload checksum mismatch")
         if self.state:
             self.state.cache_remote_md5(rel, nsize, nmtime, md5)
         e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
@@ -505,10 +510,12 @@ class Nas:
                         break
                     h.update(chunk)
                     out.write(chunk)
-        if entry.md5 is None:                   # fingerprint learned while downloading: remember it
-            if os.path.getsize(tmp_path) != entry.size:
-                raise NasError("Download from NAS incomplete")
-            md5 = h.hexdigest()
+        if os.path.getsize(tmp_path) != entry.size:
+            raise NasError("Download from NAS incomplete")
+        md5 = h.hexdigest()
+        if md5 != self.md5_of(entry.id) or (entry.md5 and md5 != entry.md5):
+            raise NasError("NAS download checksum mismatch")
+        if entry.md5 is None:
             rel = entry.id[len(self.folder) + 1:]
             if self.state:
                 self.state.cache_remote_md5(rel, entry.size, int(entry.mtime), md5)

@@ -152,7 +152,7 @@ class NasTests(unittest.TestCase):
         self.write("tab", "DCIM/a.jpg", b"A" * 1000)
         self.write("tab", "DCIM/b.jpg", b"B" * 1000)
         self.assertEqual(self.sync("tab").get("upload"), 2)
-        self.assertEqual(F.CFG["md5_tasks"], 0)           # uploads are confirmed by size, no NAS MD5 needed
+        self.assertEqual(F.CFG["md5_tasks"], 2)
         F.FILES.pop("/photo/PhotoSync/.photosync-index.json")   # no shared list: the slow way
         self.write("pc", "DCIM/a.jpg", b"A" * 1000)          # files already here must be compared first
         self.write("pc", "DCIM/b.jpg", b"B" * 1000)
@@ -167,17 +167,17 @@ class NasTests(unittest.TestCase):
         F.CFG["MD5_599"] = 0
         self.assertEqual(self.sync("tab"), {"download": 1})
 
-    def test_empty_device_downloads_without_md5(self):
-        """A device with nothing on it downloads straight away; fingerprints are learned while downloading."""
+    def test_empty_device_checks_each_download_once(self):
+        """Check downloaded bytes independently, then reuse the verified cache."""
         for i in range(4):
             self.write("tab", f"DCIM/{i}.jpg", bytes([i + 1]) * 400)
         self.sync("tab")
         F.FILES.pop("/photo/PhotoSync/.photosync-index.json")
         F.CFG["md5_tasks"] = 0
         self.assertEqual(self.sync("phone"), {"download": 4})
-        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.assertEqual(F.CFG["md5_tasks"], 4)
         self.assertEqual(self.sync("phone"), {})          # remembered: nothing asked, nothing to do
-        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.assertEqual(F.CFG["md5_tasks"], 4)
         self.write("phone", "DCIM/0.jpg", b"changed" * 50)  # an edit still goes up
         self.assertEqual(self.sync("phone"), {"upload": 1})
 
@@ -209,16 +209,44 @@ class NasTests(unittest.TestCase):
         self.assertEqual(self.sync("pcfiles", "nasfiles", remote=r2), {"download": 2})
         self.assertEqual(self.files("pcfiles"), {"Download/bill.pdf", "Documents/notes.txt"})
 
-    def test_new_device_uses_shared_list(self):
-        """A new device takes the MD5s from the list the others wrote: no NAS MD5 tasks at all."""
+    def test_new_device_checks_download_even_with_shared_list(self):
+        """The shared index cannot vouch for the transferred bytes."""
         for i in range(5):
             self.write("tab", f"DCIM/{i}.jpg", bytes([i]) * 300)
         self.assertEqual(self.sync("tab").get("upload"), 5)
         self.assertIn("/photo/PhotoSync/.photosync-index.json", F.FILES)
         F.CFG["md5_tasks"] = 0
         self.assertEqual(self.sync("phone"), {"download": 5})
-        self.assertEqual(F.CFG["md5_tasks"], 0)
+        self.assertEqual(F.CFG["md5_tasks"], 5)
         self.assertEqual(self.files("phone"), {f"DCIM/{i}.jpg" for i in range(5)})
+
+    def test_same_size_corrupt_upload_not_recorded(self):
+        self.write("pc", "pic.jpg", b"good")
+        _, db = self.dev("pc")
+        ts = db.target("nas")
+        n = self.nas(ts)
+        F.CFG["damage_upload"] = True
+        try:
+            self.assertEqual(self.sync("pc", remote=n), {"errors": 1})
+        finally:
+            F.CFG.pop("damage_upload")
+        self.assertEqual(ts.all(), {})
+        self.assertEqual(n.entries, {})
+        self.assertNotIn("/photo/PhotoSync/.photosync-index.json", F.FILES)
+
+    def test_same_size_corrupt_download_not_installed(self):
+        self.write("pc", "pic.jpg", b"good")
+        self.sync("pc")
+        F.FILES.pop("/photo/PhotoSync/.photosync-index.json")
+        F.CFG["damage_download"] = True
+        try:
+            self.assertEqual(self.sync("phone"), {"errors": 1})
+        finally:
+            F.CFG.pop("damage_download")
+        root, db = self.dev("phone")
+        self.assertFalse(os.path.exists(os.path.join(root, "pic.jpg")))
+        self.assertEqual(db.target("nas").all(), {})
+        self.assertEqual(self.sync("phone"), {"download": 1})
 
     def test_google_and_nas_together(self):
         drive = FakeDrive()

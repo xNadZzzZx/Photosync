@@ -513,10 +513,10 @@ public class NasClient implements Sync.Remote {
         int i = nasPath.lastIndexOf('/');
         rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs);
         long[] si = info(nasPath);
-        // the upload succeeded; same size = same file (asking the NAS for an MD5 is slow and it sometimes loses the task)
         if (si[0] != file.length())
             throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
-        String md5 = localMd5(file);
+        String md5 = md5Of(nasPath);
+        if (!md5.equals(localMd5(file))) throw new NasException("NAS upload checksum mismatch", 0);
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);
@@ -643,6 +643,13 @@ public class NasClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
+    void verifyBeforeOffload(File file, Sync.Entry scanned, Sync.Entry remote) throws IOException {
+        String stored = md5Of(remote.id);
+        if (file.length() != scanned.size || scanned.size != remote.size ||
+                !stored.equals(scanned.md5) || !stored.equals(localMd5(file)))
+            throw new NasException("NAS or local file changed; keeping original", 0);
+    }
+
     @Override public void download(Sync.Entry e, File dest) throws IOException {
         HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(e.id), "mode", "download"), 900000);
         try {
@@ -655,11 +662,14 @@ public class NasClient implements Sync.Remote {
                 byte[] buf = new byte[1 << 16];
                 for (int n; (n = in.read(buf)) > 0; ) { md.update(buf, 0, n); out.write(buf, 0, n); }
             }
-            if (e.md5 == null) {                     // fingerprint learned while downloading: remember it
-                if (dest.length() != e.size) throw new NasException("Download from NAS incomplete", 0);
-                StringBuilder sb = new StringBuilder();
-                for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
-                String md5 = sb.toString(), rel = e.id.substring(folder.length() + 1);
+            if (dest.length() != e.size) throw new NasException("Download from NAS incomplete", 0);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+            String md5 = sb.toString();
+            if (!md5.equals(md5Of(e.id)) || (e.md5 != null && !md5.equals(e.md5)))
+                throw new NasException("NAS download checksum mismatch", 0);
+            if (e.md5 == null) {
+                String rel = e.id.substring(folder.length() + 1);
                 if (cache != null) cache.cacheRemoteMd5(rel, e.size, e.mtimeMs / 1000, md5);
                 entries.put(rel, new Sync.Entry("md5:" + md5, e.size, e.mtimeMs, e.id, md5));
                 indexChanged = true;

@@ -58,7 +58,8 @@ jobs:
           python tests/test_proton.py
           python tests/test_cli.py
           python tests/test_progress.py
-          python -m pip install Pillow PySide6==6.8.3
+          python -m pip install Pillow PySide6==6.8.3 av==16.1.0
+          python tests/test_verify.py
           python tests/test_gallery.py
           python tests/test_qt_desktop.py
       - name: Build PhotoSync-x.y.z.exe
@@ -67,8 +68,8 @@ jobs:
         run: |
           V="$(tr -d '[:space:]' < ../VERSION).$BUILD_NUMBER"
           echo "VERSION = \"$V\"" > photosync/version.py
-          pip install pyinstaller Pillow PySide6==6.8.3
-          pyinstaller --onedir --noconsole --name PhotoSync --hidden-import photosync.qt_desktop cli.py
+          pip install pyinstaller Pillow PySide6==6.8.3 av==16.1.0
+          pyinstaller --onedir --noconsole --name PhotoSync --collect-all av --hidden-import photosync.qt_desktop cli.py
           echo "PHOTOSYNC_WINDOWS_VERSION=$V" >> "$GITHUB_ENV"
       - name: Build Windows installer
         shell: powershell
@@ -167,6 +168,12 @@ jobs:
           mkdir -p /tmp/t
           javac -d /tmp/t android/app/src/main/java/dev/photosync/app/core/*.java android/app/src/test/java/dev/photosync/app/core/SyncSimulation.java
           java -cp /tmp/t dev.photosync.app.core.SyncSimulation
+      - name: Test Android transfers against simulated Synology
+        run: |
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20250107/json-20250107.jar -o /tmp/json.jar
+          echo '85d4c1ab192d3117fd02c7fff1ec0fe63ade45cf56def7fe950ef060cf06e99f  /tmp/json.jar' | sha256sum -c -
+          javac -cp /tmp/t:/tmp/json.jar -d /tmp/t android/app/src/main/java/dev/photosync/app/NasClient.java android/app/src/test/java/dev/photosync/app/NasVerification.java
+          python3 windows/tests/check_android_nas.py /tmp/t:/tmp/json.jar
       - name: Load signing key from secrets
         env:
           KEYSTORE_B64: ${{ secrets.PHOTOSYNC_KEYSTORE_BASE64 }}

@@ -40,14 +40,20 @@ in sync**. That memory is how it can tell "you deleted it here" apart from "it's
 | new | – | – | upload / download |
 | renamed or moved | | | detected by identical content → renamed on the other side, **no re-upload** |
 
-Every upload and download is checked afterwards, and a file that doesn't match is not saved.
+Windows and Android check transfers before recording success. A failed upload may already have written data on the NAS. Keep the local original and investigate the error before deleting either copy.
 If Drive ever leaves out a file's SHA-256, that one file is compared by MD5 instead, which
 Drive always provides. Hashing only happens for new or changed files. Unchanged files are
 recognised by size and date from a cache.
 
 ## Speed: the shared file list
 
-After each sync, PhotoSync writes a small hidden file `.photosync-index.json` in the NAS folder with every file's size, time and MD5. A new phone or PC reads it instead of asking the NAS for each file's MD5 (slow, and DSM sometimes loses those requests), so its first sync starts downloading almost at once. And a device with nothing on it doesn't need fingerprints at all: files new to it are downloaded straight away and their fingerprint is worked out while downloading. Entries are only trusted when the size and time still match. Uploads are confirmed by size, so no MD5 is asked of the NAS for them either.
+PhotoSync uses the hidden `.photosync-index.json` on Synology to plan transfers when file sizes and modification times match. For each actual upload and download, Windows and Android compare the size and MD5 of the transferred file with a fresh checksum from DSM. If DSM repeatedly loses the checksum task, the app reads the NAS file again. This can take extra time and bandwidth. Android also rechecks the NAS copy against the local file before freeing up space.
+
+### Check a library on Windows
+
+Pause background sync, then choose **Sync & activity → Verify everything**. This checks the enabled PhotoSync and FoneSync libraries against Synology without updating sync history or changing library files. It bypasses cached fingerprints and lists missing files, differences, and read errors in Recent activity. It does not check Google Drive or Proton Drive directly.
+
+The check also tries to decode supported local images and the first video stream of local videos. Unsupported formats can cause a warning even for healthy files. Audio, visual quality, and files available only on the NAS are not decoded. Review findings before resuming sync. Large libraries may take hours.
 
 ## FoneSync: any folders, any files
 
@@ -166,7 +172,7 @@ The version number in the file name also shows in the apps (phone: bottom of the
 1. Download and run **PhotoSync-Setup-x.y.z.exe** from Releases. Choose the installation directory (including another drive), and optionally create a desktop shortcut. The installer is not code-signed.
 2. Open PhotoSync. In **Folders**, select the local photo folder, optional FoneSync folder, and an empty application-data folder if you are setting up a new PC. These must be separate, non-overlapping locations. Existing settings and databases remain in their original data folder.
 3. In **Synology NAS**, enable the NAS and use the same QuickConnect ID, account and remote folders as the phone and tablet. Enter the password and, if required, the 2-step code. In **Cloud accounts**, enable Google Drive or Proton only if wanted; select the Google desktop OAuth JSON or Proton executable if needed. Save settings.
-4. On **Overview**, click **Preview** and inspect the activity. Then click **Sync now**, or **Start background** with the Windows login option selected. The synchronization engine is unchanged.
+4. On **Sync & activity**, click **Preview** and inspect the activity. Then click **Sync now**, or **Start background** with the Windows login option selected.
 5. Before upgrades, pause background sync and close the app. To migrate from the older console edition, stop its background sync, close it, and rename the old executable in `%LOCALAPPDATA%\PhotoSync\bin` to `PhotoSync-old.exe` (do not delete settings or state). Then run the installer. The GUI will reuse the existing data. Do not run the old and new editions together.
 
 The Windows uninstaller removes the installed application and its shortcuts, not the photo/document libraries or app data. To change the location of existing sync history or an existing library, a separate migration is needed; the GUI deliberately rejects these changes rather than interpreting an empty folder as a deletion.
@@ -307,8 +313,7 @@ By default it syncs only on Wi-Fi.
 
 - On the PC, put new photos inside `DCIM\\…` or `Pictures\\…` (or another folder the phone syncs)
   if you want them on the phone too. Other PC folders are synced with Drive and the NAS, but the phone leaves them alone.
-- The NAS doesn't store checksums, so the NAS computes an MD5 for each new file once (no download),
-  and the apps remember it.
+- The NAS computes fresh checksums for transfers. Unchanged files use cached fingerprints during normal scans.
 
 - Deleting in Samsung Gallery moves the photo to Gallery's own trash. PhotoSync sees it's gone and
   removes it on Drive and the PC (into their trash bins).

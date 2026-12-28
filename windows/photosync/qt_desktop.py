@@ -2,7 +2,7 @@
 import os
 import json
 from datetime import datetime
-from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile
+from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile,Signal
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
     QHBoxLayout,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
     QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QProgressBar)
@@ -12,11 +12,13 @@ from .qt_files import FileBrowser
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 from .progress import FILE as PROGRESS_FILE, summarize
 from .file_browser_model import size_label
+from .verify import verify_library
 
 ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
 
 class Window(QMainWindow):
+    verification_progress = Signal(str)
     def __init__(self,cli,app):
         super().__init__()
         self.cli,self.app=cli,app
@@ -92,6 +94,7 @@ class Window(QMainWindow):
             self.stack.addWidget(p)
         right.addWidget(self.stack,1)
         self.status=title("Ready","Muted")
+        self.verification_progress.connect(self.status.setText)
         self.status.setWordWrap(True)
         right.addWidget(self.status)
         shell.addLayout(right,1)
@@ -170,6 +173,10 @@ class Window(QMainWindow):
             row.addWidget(b)
         row.addStretch()
         cl.addLayout(row)
+        verify=button("Verify everything",self.verify_everything)
+        verify.setToolTip("Compare local files with Synology and decode local photos and videos. No files are changed.")
+        self.actions.append(verify)
+        cl.addWidget(verify,0,Qt.AlignmentFlag.AlignLeft)
         self.autostart=QCheckBox("Start PhotoSync at Windows sign-in")
         self.autostart.setChecked(True)
         try:
@@ -355,6 +362,37 @@ class Window(QMainWindow):
         if not self.cli.targets(c,None):
             raise ValueError("Enable at least one sync target.")
         return c
+
+    def verify_everything(self):
+        def task():
+            c=self.saved_config()
+            if self.cli.background_pid():
+                raise ValueError("Pause background sync before verifying your libraries.")
+            lines=[]
+            with self.cli.Lock() as lock:
+                if lock is None:
+                    raise ValueError("Another sync is running. Please wait for it to finish.")
+                for label,name,make in self.cli.targets(c,None):
+                    if name not in ("nas","nasfiles"):
+                        continue
+                    lines.append(label)
+                    nas=None
+                    try:
+                        nas=make(None)
+                        root=c["local_folder" if name=="nas" else "files_local_folder"]
+                        lines.extend(verify_library(root,nas,self.verification_progress.emit))
+                    except Exception as exc:
+                        lines.append(f"Verification incomplete · {exc}")
+                    finally:
+                        if nas is not None:
+                            nas.logout()
+            if not lines:
+                raise ValueError("Enable Synology for PhotoSync or FoneSync first.")
+            return lines
+        def done(lines):
+            self.log_view.setPlainText("SYNOLOGY VERIFICATION\n"+"\n".join(lines))
+            self.status.setText("Verification report ready · review activity")
+        self.work("Verifying Synology copies…",task,done)
 
     def run_sync(self,preview):
         def task():

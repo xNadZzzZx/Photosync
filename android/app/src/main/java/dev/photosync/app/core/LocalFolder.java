@@ -115,6 +115,13 @@ public class LocalFolder implements Sync.Local {
         return t;
     }
 
+    /** Online-only originals may come from an older cache. Never trust their length alone. */
+    public static boolean matchesOriginal(File file, Sync.Entry expected) throws IOException {
+        if (!file.isFile() || file.length() != expected.size) return false;
+        String[] h = hash(file);
+        return Sync.sameContent(new Sync.Entry(h[0], file.length(), 0, null, h[1]), expected);
+    }
+
     @Override public Sync.Entry finishDownload(File tmp, String path, Sync.Entry remote) throws IOException {
         String[] h = hash(tmp);
         if (!Sync.sameContent(new Sync.Entry(h[0], 0, 0, null, h[1]), remote)) {
