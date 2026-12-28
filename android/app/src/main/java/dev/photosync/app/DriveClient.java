@@ -12,6 +12,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 import dev.photosync.app.core.Sync;
+import dev.photosync.app.core.SafePaths;
 
 /** Google Drive REST v3 with HttpURLConnection. Same behaviour as drive.py on Windows. */
 public class DriveClient implements Sync.Remote {
@@ -166,7 +167,8 @@ public class DriveClient implements Sync.Remote {
             String dir = stack.pop();
             for (JSONObject f : children(folders.get(dir))) {
                 String name = f.optString("name");
-                String rel = dir.isEmpty() ? name : dir + "/" + name;
+                if (!FOLDER.equals(f.optString("mimeType")) && !f.has("md5Checksum")) continue;
+                String rel = SafePaths.child(dir, name);
                 if (FOLDER.equals(f.optString("mimeType"))) { folders.put(rel, f.optString("id")); stack.push(rel); }
                 else if (f.has("md5Checksum") && !name.startsWith(".")) {
                     Sync.Entry e = toEntry(f);
@@ -184,9 +186,16 @@ public class DriveClient implements Sync.Remote {
                 parseTime(f.optString("modifiedTime", "")), f.optString("id"), md5);
     }
 
+    /** Resolved destination ID is stable across token refreshes and distinguishes Drive folders. */
+    public String approvalRootId() throws IOException {
+        if ("root".equals(rootId)) return json("GET", API + "/files/root?fields=id", null).optString("id", "");
+        return rootId == null ? "" : rootId;
+    }
+
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
+        SafePaths.relative(rel);
         try {
             JSONObject meta = new JSONObject();
             if (mtimeMs > 0) meta.put("modifiedTime", formatTime(mtimeMs));
@@ -238,12 +247,14 @@ public class DriveClient implements Sync.Remote {
     }
 
     @Override public void trash(String path) throws IOException {
+        SafePaths.relative(path);
         Sync.Entry e = entries.remove(path);
         try { json("PATCH", API + "/files/" + e.id + "?fields=id", new JSONObject().put("trashed", true)); }
         catch (org.json.JSONException ex) { throw new IOException(ex); }
     }
 
     @Override public void move(String src, String dst) throws IOException {
+        SafePaths.relative(src); SafePaths.relative(dst);
         Sync.Entry e = entries.get(src);
         try {
             JSONArray parents = json("GET", API + "/files/" + e.id + "?fields=parents", null).optJSONArray("parents");

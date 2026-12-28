@@ -2,6 +2,9 @@ package dev.photosync.app.core;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /**
@@ -90,6 +93,8 @@ public final class Sync {
         Map<String, Entry> scan() throws IOException;
         Entry entry(String path);
         File file(String path);
+        /** Verify the on-device path against the inventory, bypassing cached hashes. */
+        void assertCurrent(String path) throws IOException;
         File tempFile(String path) throws IOException;
         Entry finishDownload(File tmp, String path, Entry remote) throws IOException;
         void move(String src, String dst) throws IOException;
@@ -103,6 +108,8 @@ public final class Sync {
         void download(Entry e, File dest) throws IOException;
         void trash(String path) throws IOException;
         void move(String src, String dst) throws IOException;
+        /** Optional live verification; NAS checks actual bytes and path existence. */
+        default void assertCurrent(String path, Entry expected) throws IOException {}
     }
 
     public interface Log { void line(String s); }
@@ -119,6 +126,10 @@ public final class Sync {
 
     public static List<Action> plan(Map<String, Entry> local, Map<String, Entry> remote,
                                     Map<String, String> state, Map<String, String> stateMd5) {
+        // Refuse the entire unsafe inventory, rather than treating rejected names as deleted.
+        for (String path : local.keySet()) SafePaths.relative(path);
+        for (String path : remote.keySet()) SafePaths.relative(path);
+        for (String path : state.keySet()) SafePaths.relative(path);
         reconcile(local, remote, state, stateMd5);
         TreeSet<String> paths = new TreeSet<>();
         paths.addAll(local.keySet()); paths.addAll(remote.keySet()); paths.addAll(state.keySet());
@@ -219,11 +230,62 @@ public final class Sync {
 
     public static void checkSafety(List<Action> actions, int tracked, int maxDeletes, double maxRatio)
             throws MassDeleteException {
-        int dels = 0;
-        for (Action a : actions) if (a.kind.equals("delete_local") || a.kind.equals("delete_remote")) dels++;
-        if (dels > 0 && dels > maxDeletes && dels > tracked * maxRatio)
-            throw new MassDeleteException("Sync stopped: it would delete " + dels + " of " + tracked
-                    + " files. Tap \"Allow deletes once\" if that is intended.");
+        int dels = deletionCount(actions);
+        // Absolute and relative limits are independent. Allow a single normal delete
+        // in a tiny library unless an administrator explicitly sets maxDeletes to zero.
+        if (dels > 0 && (dels > maxDeletes || (dels >= 2 && dels > Math.max(tracked, 1) * maxRatio)))
+            throw new MassDeleteException("Sync stopped: " + deletionSummary(actions, tracked)
+                    + ". Review and approve the paused deletion plan in Sync settings.");
+    }
+
+    public static boolean isDeletion(Action a) {
+        return a.kind.equals("delete_local") || a.kind.equals("delete_remote");
+    }
+
+    public static int deletionCount(List<Action> actions) {
+        int n = 0;
+        for (Action a : actions) if (isDeletion(a)) n++;
+        return n;
+    }
+
+    public static String deletionSummary(List<Action> actions, int tracked) {
+        int local = 0, remote = 0;
+        for (Action a : actions) {
+            if (a.kind.equals("delete_local")) local++;
+            if (a.kind.equals("delete_remote")) remote++;
+        }
+        return (local + remote) + " planned deletions (" + local + " on this device, "
+                + remote + " on the remote; " + tracked + " previously tracked)";
+    }
+
+    private static void tokenField(MessageDigest md, String s) {
+        byte[] bytes = Objects.toString(s, "").getBytes(StandardCharsets.UTF_8);
+        md.update((byte)(bytes.length >>> 24)); md.update((byte)(bytes.length >>> 16));
+        md.update((byte)(bytes.length >>> 8)); md.update((byte)bytes.length);
+        md.update(bytes);
+    }
+
+    /** Approval is for the same target, paths, direction and snapshot of each victim only.
+     *  Action order is irrelevant; a new/changed victim requires a new approval. */
+    public static String deletionToken(List<Action> actions, Map<String, Entry> local,
+                                       Map<String, Entry> remote, String scope) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            tokenField(md, scope);
+            List<Action> sorted = new ArrayList<>();
+            for (Action a : actions) if (isDeletion(a)) sorted.add(a);
+            sorted.sort(Comparator.comparing((Action a) -> a.kind).thenComparing(a -> a.path));
+            for (Action a : sorted) {
+                tokenField(md, a.kind); tokenField(md, a.path);
+                Entry e = (a.kind.equals("delete_local") ? local : remote).get(a.path);
+                if (e == null) throw new IllegalArgumentException("Missing deletion victim: " + a.path);
+                tokenField(md, e.hash); tokenField(md, e.md5); tokenField(md, e.id);
+                tokenField(md, Long.toString(e.size)); tokenField(md, Long.toString(e.mtimeMs));
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
     /** Told before each action starts (for "uploading 3 of 40"). */
@@ -240,22 +302,32 @@ public final class Sync {
         for (Action a : actions) {
             if (progress != null) progress.at(a);
             try {
+                SafePaths.relative(a.path);
+                if (a.dest != null) SafePaths.relative(a.dest);
                 switch (a.kind) {
                     case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }
                     case "upload": upload(local, remote, state, a.path); break;
                     case "download": download(local, remote, state, a.path); break;
-                    case "delete_local": local.trash(a.path); state.remove(a.path); break;
-                    case "delete_remote": remote.trash(a.path); state.remove(a.path); break;
+                    case "delete_local":
+                        remote.assertCurrent(a.path, null);
+                        local.trash(a.path); state.remove(a.path); break;
+                    case "delete_remote":
+                        local.assertCurrent(a.path);
+                        remote.trash(a.path); state.remove(a.path); break;
                     case "move_local": {
                         Entry e = local.entry(a.path);
+                        remote.assertCurrent(a.path, null);
+                        remote.assertCurrent(a.dest, remote.entry(a.dest));
                         local.move(a.path, a.dest); state.remove(a.path); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "move_remote": {
+                        local.assertCurrent(a.path);
+                        local.assertCurrent(a.dest);
                         remote.move(a.path, a.dest); state.remove(a.path);
                         Entry e = local.entry(a.dest); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "conflict": {
-                        String renamed = a.dest != null ? a.dest : conflictName(a.path, device, stamp);
+                        String renamed = a.dest != null ? a.dest : conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
                         local.move(a.path, renamed);
                         upload(local, remote, state, renamed);
                         download(local, remote, state, a.path);
@@ -276,6 +348,7 @@ public final class Sync {
     }
 
     private static void upload(Local local, Remote remote, StateStore state, String path) throws IOException {
+        local.assertCurrent(path);
         Entry e = local.entry(path);
         Entry r = remote.upload(local.file(path), path, e.mtimeMs);
         if (!sameContent(e, r)) throw new IOException("hash mismatch after upload");
@@ -285,9 +358,14 @@ public final class Sync {
     private static void download(Local local, Remote remote, StateStore state, String path) throws IOException {
         Entry r = remote.entry(path);
         File tmp = local.tempFile(path);
-        remote.download(r, tmp);
-        r = remote.entry(path);         // a remote may only learn the fingerprint while downloading
-        Entry e = local.finishDownload(tmp, path, r);
-        state.set(path, e.hash, e.md5);
+        try {
+            remote.download(r, tmp);
+            r = remote.entry(path);         // a remote may only learn the fingerprint while downloading
+            Entry e = local.finishDownload(tmp, path, r);
+            state.set(path, e.hash, e.md5);
+        } finally {
+            // Only this transfer's staging file; never the original or final destination.
+            tmp.delete();
+        }
     }
 }

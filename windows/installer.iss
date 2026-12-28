@@ -15,6 +15,7 @@ OutputBaseFilename=PhotoSync-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\photosync.ico
 UninstallDisplayIcon={app}\PhotoSync.exe
 CloseApplications=no
 RestartApplications=no
@@ -26,8 +27,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"
 Source: "dist\PhotoSync\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\PhotoSync"; Filename: "{app}\PhotoSync.exe"
-Name: "{autodesktop}\PhotoSync"; Filename: "{app}\PhotoSync.exe"; Tasks: desktopicon
+Name: "{autoprograms}\PhotoSync"; Filename: "{app}\PhotoSync.exe"; IconFilename: "{app}\PhotoSync.exe"; AppUserModelID: "PhotoSync.Desktop"
+Name: "{autodesktop}\PhotoSync"; Filename: "{app}\PhotoSync.exe"; IconFilename: "{app}\PhotoSync.exe"; AppUserModelID: "PhotoSync.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PhotoSync.exe"; Description: "Open PhotoSync"; Flags: nowait postinstall skipifsilent

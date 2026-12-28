@@ -20,6 +20,7 @@ import webbrowser
 from datetime import datetime, timezone
 
 from .engine import Entry
+from .safe_paths import relative, segment
 
 SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -207,6 +208,8 @@ class Drive:
         while stack:
             rel_dir = stack.pop()
             for f in self._children(self.folders[rel_dir]):
+                if f["mimeType"] == FOLDER or f.get("md5Checksum"):
+                    segment(f["name"])
                 rel = f"{rel_dir}/{f['name']}" if rel_dir else f["name"]
                 if f["mimeType"] == FOLDER:
                     self.folders[rel] = f["id"]
@@ -229,6 +232,7 @@ class Drive:
         return self.folders[d]
 
     def upload(self, local_path, rel, mtime) -> Entry:
+        relative(rel)
         name = rel.rsplit("/", 1)[-1]
         meta = {"modifiedTime": _rfc3339(mtime)} if mtime else {}
         existing = self.entries.get(rel)
@@ -268,10 +272,12 @@ class Drive:
                 out.write(chunk)
 
     def trash(self, rel):
+        relative(rel)
         e = self.entries.pop(rel)
         self._req("PATCH", f"{API}/files/{e.id}?fields=id", {"trashed": True})
 
     def move(self, src, dst):
+        relative(src); relative(dst)
         e = self.entries[src]
         info = self._req("GET", f"{API}/files/{e.id}?fields=parents")
         new_parent = self._folder_for(dst)

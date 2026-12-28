@@ -1,22 +1,69 @@
 """Modern Windows shell, matching PhotoSync's Android palette and navigation."""
 import os
 import json
+from .activity_export import export_activity_text
 from datetime import datetime
-from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile,Signal
+from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile,QSize,Signal
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
-    QHBoxLayout,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
-    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QProgressBar)
-from .qt_common import Tasks,stylesheet,title,button
+    QHBoxLayout,QGridLayout,QInputDialog,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
+    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QProgressBar)
+from .qt_common import Tasks,stylesheet,title,button,nav_icon
 from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
+from .device_activity import device_label
+from .branding import app_icon,set_windows_app_id
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 from .progress import FILE as PROGRESS_FILE, summarize
 from .file_browser_model import size_label
 from .verify import duplicate_report, verify_library
 from . import health
 
-ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
-       "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
+ICONS={"Pictures":("🖼","#287BC5"),"Videos":("🎬","#8554CA"),"Favourites":("♥","#D84C76"),
+       "Recently added":("◷","#178A94"),"Imported":("↓","#138C74"),"Albums":("📁","#C47D22"),
+       "Screenshots":("📱","#426BB9"),"FoneSync":("📄","#2B8FBD"),
+       "Sync & activity":("↻","#287BC5"),"Settings":("⚙","#657891")}
+
+def deletion_confirmation(parent, review):
+    """Require explicit acknowledgment before approving the exact reviewed plan."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("Confirm known deletions")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    total = review.local_count + review.remote_count
+    box.setText(f"{total:,} file deletions need your confirmation — {review.library}")
+    explanation = [
+        f"Connected library: {review.target}",
+        "",
+        review.summary,
+        "",
+    ]
+    if review.local_count:
+        explanation.append(f"Files no longer present in {review.target} will be removed from this PC. "
+                           "PhotoSync will move the local copies to the recycle bin or recovery folder.")
+    if review.remote_count:
+        explanation.append(f"Files deleted on this PC will be removed from {review.target}. "
+                           "These deletions can also synchronize to your other devices.")
+    if review.sources:
+        explanation.extend(("", "Reported deletion source(s):"))
+        explanation.extend(f"{name}: {count:,} files" for name,count in review.sources[:8])
+        if len(review.sources)>8:
+            explanation.append("More sources in Show Details.")
+    explanation.extend(("", "Continue only if you recognize these deletions and want to apply them. "
+                        "The exact list will be checked again before synchronization."))
+    box.setInformativeText("\n".join(explanation))
+    box.setDetailedText("\n".join(review.paths))
+    acknowledge = QCheckBox("I recognize these deletions and want to apply them.")
+    box.setCheckBox(acknowledge)
+    confirm = box.addButton("Confirm deletions and sync", QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    cancel.setText("Cancel — do not apply")
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    confirm.setEnabled(False)
+    acknowledge.toggled.connect(confirm.setEnabled)
+    acknowledge.toggled.connect(lambda checked:acknowledge.setText(("✓ " if checked else "")+"I recognize these deletions and want to apply them."))
+    return box, confirm, acknowledge
+
 
 class Window(QMainWindow):
     verification_progress = Signal(str)
@@ -27,11 +74,21 @@ class Window(QMainWindow):
         self.dark=self.prefs.value("dark",True,type=bool)
         self.app.setStyleSheet(stylesheet(self.dark))
         self.setWindowTitle("PhotoSync "+cli.VERSION)
+        icon=app_icon()
+        if not icon.isNull():
+            app.setWindowIcon(icon)
+            self.setWindowIcon(icon)
         self.resize(1260,820)
         self.setMinimumSize(920,620)
         self.busy=False
         self.tasks=Tasks(self,1)
+        self.status_tasks=Tasks(self,1)
+        self.status_pending=False
+        self.review_box=None
+        self.preview_text=""
+        self.last_log_text=None
         self.fields={}
+        self.browse_buttons=[]
         self.actions=[]
         self.cfg=cli.load_config()
         if not os.path.isfile(cli.CONFIG):
@@ -47,9 +104,14 @@ class Window(QMainWindow):
         side=QVBoxLayout(self.sidebar)
         side.setContentsMargins(12,15,12,14)
         side.setSpacing(4)
+        brand_row=QHBoxLayout()
+        logo=QLabel()
+        logo.setPixmap(icon.pixmap(36,36))
+        logo.setFixedSize(40,40)
+        brand_row.addWidget(logo)
         brand=title("PhotoSync")
-        brand.setContentsMargins(12,4,0,9)
-        side.addWidget(brand)
+        brand_row.addWidget(brand,1)
+        side.addLayout(brand_row)
         side.addWidget(title("  Your shared library","Muted"))
         self.nav={}
         self.navgroup=QButtonGroup(self)
@@ -112,7 +174,9 @@ class Window(QMainWindow):
             self.status.setText("First setup: choose Windows storage, enter your existing NAS paths, then save.")
 
     def add_nav(self,side,name):
-        b=QPushButton(ICONS[name]+"   "+name)
+        b=QPushButton(name.replace("&","&&"))
+        b.setIcon(nav_icon(*ICONS[name]))
+        b.setIconSize(QSize(25,25))
         b.setObjectName("Nav")
         b.setCheckable(True)
         b.clicked.connect(lambda checked=False,n=name:self.navigate(n))
@@ -122,7 +186,7 @@ class Window(QMainWindow):
 
     def update_counts(self,counts):
         for name,count in counts.items():
-            self.nav[name].setText(f"{ICONS[name]}   {name}   {count:,}")
+            self.nav[name].setText(name.replace("&","&&")+f"   {count:,}")
 
     def toggle_theme(self):
         self.dark=not self.dark
@@ -166,14 +230,20 @@ class Window(QMainWindow):
         card,cl=self.card("Shared library","Review a preview before a first synchronization. Your NAS folders remain the same as on your phones.")
         self.bg=title("Background sync: stopped","Muted")
         cl.addWidget(self.bg)
-        row=QHBoxLayout()
-        for label,fn,role in (("Preview",lambda:self.run_sync(True),""),("Sync now",lambda:self.run_sync(False),"Primary"),
-                              ("Start background",self.start_background,""),("Pause background",self.pause_background,"")):
+        actions=QGridLayout()
+        actions.setSpacing(6)
+        for i,(label,fn,role) in enumerate((("Preview",lambda:self.run_sync(True),""),
+            ("Sync now",lambda:self.run_sync(False),"Primary"),
+            ("Review deletions",lambda:self.run_sync(True,review=True),""),
+            ("Start background",self.start_background,""),
+            ("Pause background",self.pause_background,""))):
             b=button(label,fn,role)
+            b.setToolTip("Review the exact deletion list and confirm intentional changes" if i==2 else label)
             self.actions.append(b)
-            row.addWidget(b)
-        row.addStretch()
-        cl.addLayout(row)
+            actions.addWidget(b,i//3,i%3)
+        for i in range(3):
+            actions.setColumnStretch(i,1)
+        cl.addLayout(actions)
         verify=button("Verify everything",self.verify_everything)
         verify.setToolTip("Compare local files with Synology and decode local photos and videos. No files are changed.")
         self.actions.append(verify)
@@ -228,9 +298,13 @@ class Window(QMainWindow):
         log_card,log=self.card("Recent activity")
         self.log_view=QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         log.addWidget(self.log_view,1)
-        log.addWidget(button("↻ Refresh activity",self.refresh_log),0,Qt.AlignmentFlag.AlignRight)
+        tools=QHBoxLayout()
+        tools.addWidget(button("Export activity (.txt)",self.export_activity))
+        tools.addStretch()
+        tools.addWidget(button("↻ Refresh activity",self.refresh_log))
+        log.addLayout(tools)
         l.addWidget(log_card,1)
         return page
 
@@ -242,25 +316,51 @@ class Window(QMainWindow):
                 text=f.read().decode("utf-8",errors="replace")
         except OSError:
             text="No activity yet."
+        if self.preview_text:
+            text+="\n\nPREVIEW\n"+self.preview_text
+        if text==self.last_log_text:
+            return
+        self.last_log_text=text
+        bar=self.log_view.verticalScrollBar()
+        follow=bar.value()>=bar.maximum()-4
+        old=bar.value()
         self.log_view.setPlainText(text)
-        self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        bar.setValue(bar.maximum() if follow else min(old,bar.maximum()))
+
+    def export_activity(self):
+        path,_=QFileDialog.getSaveFileName(self,"Export synchronization activity",
+            os.path.join(os.path.expanduser("~"),"PhotoSync-activity-"+datetime.now().strftime("%Y%m%d-%H%M")+".txt"),
+            "Text files (*.txt)")
+        if not path:
+            return
+        try:
+            export_activity_text(self.cli.APP_DIR,path,self.preview_text)
+            self.status.setText("Activity exported · "+path)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"PhotoSync",str(e))
 
     def refresh_status(self):
-        try:
+        if self.busy or self.stack.currentWidget() is self.activity_page:
+            self.refresh_log()
+        if self.status_pending:
+            return
+        self.status_pending=True
+        def check():
             running=self.cli.background_pid() is not None
             paused=running and os.path.exists(self.cli.STOP_FILE)
             text="Finishing current pass" if paused else "Background sync running" if running else "Background sync stopped"
-            if os.path.exists(os.path.join(self.cli.APP_DIR,"sync.lock")):
-                text="Synchronization in progress" if not paused else text
+            if os.path.exists(os.path.join(self.cli.APP_DIR,"sync.lock")) and not paused:
+                text="Synchronization in progress"
+            return text
+        def update(text):
+            self.status_pending=False
             self.side_status.setText(text)
             self.bg.setText(text+(" · Migration mode on" if self.cfg.get("migration_mode") else ""))
             self.refresh_progress()
             report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
             if report:
                 self.health_summary.setText(self.health_text(report))
-        except Exception:
-            self.side_status.setText("Background status unavailable")
-            self.side_progress.hide()
+        self.status_tasks.submit(check,update,lambda _:update("Background status unavailable"))
 
     def refresh_progress(self):
         try:
@@ -358,14 +458,15 @@ class Window(QMainWindow):
             return
         self.busy=True
         self.status.setText(label)
-        for w in self.actions:
+        # Keep the tabs and their contents visible; only disable editing and actions.
+        controls=list(self.actions)+list(self.fields.values())+self.browse_buttons
+        enabled=[(w,w.isEnabled()) for w in controls]
+        for w,_ in enabled:
             w.setEnabled(False)
-        self.settings_tabs.setEnabled(False)
         def finish():
             self.busy=False
-            self.settings_tabs.setEnabled(True)
-            for w in self.actions:
-                w.setEnabled(True)
+            for w,was_enabled in enabled:
+                w.setEnabled(was_enabled)
         def ok(value):
             finish()
             self.status.setText("Completed")
@@ -467,18 +568,23 @@ class Window(QMainWindow):
             self.status.setText("Verification report ready · review activity")
         self.work("Verifying Synology copies…",task,done)
 
-    def run_sync(self,preview):
+    def run_sync(self,preview,review=False,approved_plan=None):
+        if self.busy or self.review_box is not None:
+            return
+        self.preview_text=""
         def task():
             c=self.saved_config()
             if self.cli.background_pid():
                 raise ValueError("Pause background sync and wait for it to stop before a manual sync.")
-            lines=[]
-            self.cli.sync_once(c,dry_run=preview,preview_log=lines.append)
-            return lines
-        def done(lines):
-            self.refresh_log()
+            lines, pending=[], {}
+            self.cli.sync_once(c,dry_run=preview,preview_log=lines.append,
+                               approved_plan=approved_plan,approval_requests=pending)
+            return lines,pending
+        def done(result):
+            lines,pending=result
             if preview:
-                self.log_view.appendPlainText("\nPREVIEW\n"+("\n".join(lines) if lines else "No preview results. Check the activity log for errors."))
+                self.preview_text="\n".join(lines) if lines else "No preview results. Check the activity log for errors."
+            self.refresh_log()
             self.status.setText("Preview complete · review activity" if preview else "Sync pass complete · check activity for errors")
             if not preview:
                 report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
@@ -486,7 +592,37 @@ class Window(QMainWindow):
                     self.show_health()
             self.gallery.refresh()
             self.files.refresh()
-        self.work("Preparing preview…" if preview else "Synchronizing…",task,done)
+            if review:
+                QTimer.singleShot(0,lambda:self.review_deletions(pending))
+        self.work("Checking local and remote libraries…" if preview else "Synchronizing…",task,done)
+
+    def review_deletions(self,pending):
+        if not pending:
+            QMessageBox.information(self,"Review deletions",
+                "No large deletion plans were found in completed checks. See the activity log for any failed checks.")
+            return
+        names=list(pending)
+        if len(names)==1:
+            name=names[0]
+        else:
+            labels=[f"{pending[n].library} — {pending[n].target} "
+                    f"({pending[n].local_count + pending[n].remote_count:,} deletions)" for n in names]
+            selected,ok=QInputDialog.getItem(self,"Review deletions",
+                "Choose the library whose deletions you recognize:",labels,0,False)
+            if not ok:
+                return
+            name=names[labels.index(selected)]
+        review=pending[name]
+        box,confirm,acknowledge=deletion_confirmation(self,review)
+        self.review_box=box
+        def finished(_):
+            approved=box.clickedButton() is confirm and acknowledge.isChecked()
+            self.review_box=None
+            box.deleteLater()
+            if approved:
+                QTimer.singleShot(0,lambda:self.run_sync(False,approved_plan=(name,review.token)))
+        box.finished.connect(finished)
+        box.open()
 
     def start_background(self):
         auto=self.autostart.isChecked()
@@ -564,6 +700,7 @@ class Window(QMainWindow):
                 e.setText(p)
             browse_button=button("Browse…",pick)
             row.addWidget(browse_button)
+            self.browse_buttons.append(browse_button)
             form.addRow(label,wrap)
             if key=="data_dir" and not self.cli.can_choose_data_dir():
                 e.setReadOnly(True)
@@ -630,10 +767,56 @@ class Window(QMainWindow):
         self.field(pf,"files_proton_folder","Proton FoneSync folder")
         cl.addStretch()
         self.settings_tabs.addTab(cloud,"Cloud accounts")
+        self.settings_tabs.addTab(self.build_devices(),"Devices")
         save=button("Save settings",self.save,"Primary")
         self.actions.append(save)
         l.addWidget(save,0,Qt.AlignmentFlag.AlignRight)
         return page
+
+    def build_devices(self):
+        page=QWidget()
+        l=QVBoxLayout(page)
+        l.addWidget(title("Registered devices","Heading"))
+        note=title("Devices running the updated PhotoSync report their name, last NAS contact and recorded deletions. Older clients and deletions outside PhotoSync may have an unknown source. These records are informational, not access permissions.","Muted")
+        note.setWordWrap(True)
+        l.addWidget(note)
+        self.device_table=QTableWidget(0,5)
+        self.device_table.setHorizontalHeaderLabels(["Device","Platform","Library","Last reported","Recorded deletions"])
+        self.device_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.device_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.device_table.verticalHeader().hide()
+        self.device_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.device_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeMode.ResizeToContents)
+        l.addWidget(self.device_table,1)
+        self.device_status=title("Select Refresh devices to read the saved NAS libraries.","Muted")
+        self.device_status.setWordWrap(True)
+        l.addWidget(self.device_status)
+        refresh=button("Refresh devices",self.refresh_devices,"Primary")
+        self.actions.append(refresh)
+        l.addWidget(refresh,0,Qt.AlignmentFlag.AlignRight)
+        return page
+
+    def refresh_devices(self):
+        def task():
+            return self.cli.registered_devices(self.saved_config())
+        def done(result):
+            rows,errors=result
+            self.device_table.setRowCount(len(rows))
+            for i,record in enumerate(sorted(rows,key=lambda x:(x["name"].casefold(),x["library"]))):
+                try:
+                    seen=datetime.fromtimestamp(record["seen"]).strftime("%Y-%m-%d %H:%M")
+                except (ValueError,OverflowError,OSError):
+                    seen="Unknown"
+                values=(record["name"]+" · "+record["id"][:8],record["platform"],record["library"],seen,str(len(record["deleted"])))
+                for j,value in enumerate(values):
+                    self.device_table.setItem(i,j,QTableWidgetItem(value))
+            message=f"{len({r['id'] for r in rows}):,} reported device(s) across the enabled NAS libraries."
+            if not rows:
+                message+=" Updated clients appear after their next NAS sync."
+            if errors:
+                message+=" Some libraries could not be read: "+"; ".join(errors)
+            self.device_status.setText(message)
+        self.work("Reading registered NAS devices…",task,done)
 
     def collect(self):
         c=dict(self.cli.load_config())
@@ -690,12 +873,14 @@ class Window(QMainWindow):
             event.ignore()
             return
         self.timer.stop()
+        self.status_tasks.close()
         self.gallery.close_tasks()
         self.files.close_tasks()
         self.tasks.close()
         event.accept()
 
 def launch(cli):
+    set_windows_app_id()
     app=QApplication.instance() or QApplication([])
     app.setApplicationName("PhotoSync")
     app.setStyle("Fusion")

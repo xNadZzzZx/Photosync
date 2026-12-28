@@ -17,9 +17,14 @@ The same rules are implemented in the Android app (SyncPlanner.java).
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import posixpath
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+from .safe_paths import relative
 
 
 @dataclass
@@ -89,6 +94,9 @@ KINDS = (
 
 def plan(local: dict[str, Entry], remote: dict[str, Entry],
          state: dict[str, str], state_md5: Optional[dict] = None) -> list[Action]:
+    # Abort an unsafe inventory before reconciling or applying any deletion.
+    for path in set(local) | set(remote) | set(state):
+        relative(path)
     reconcile(local, remote, state, state_md5 or {})
     actions: list[Action] = []
     for p in sorted(set(local) | set(remote) | set(state)):
@@ -187,11 +195,35 @@ class MassDeleteError(Exception):
 
 def check_safety(actions: list[Action], tracked: int, max_deletes: int,
                  max_ratio: float) -> None:
-    dels = sum(a.kind in ("delete_local", "delete_remote") for a in actions)
-    if dels and dels > max_deletes and dels > tracked * max_ratio:
-        raise MassDeleteError(
-            f"Sync stopped: it would delete {dels} of {tracked} files. "
-            "If that is intended, run once with --allow-mass-delete.")
+    dels = deletion_count(actions)
+    if dels and (dels > max_deletes or (dels >= 2 and dels > max(tracked, 1) * max_ratio)):
+        raise MassDeleteError("Sync stopped: " + deletion_summary(actions, tracked)
+                             + ". Review the plan before allowing these deletions.")
+
+
+def is_deletion(action):
+    return action.kind in ("delete_local", "delete_remote")
+
+
+def deletion_count(actions):
+    return sum(is_deletion(a) for a in actions)
+
+
+def deletion_summary(actions, tracked):
+    local = sum(a.kind == "delete_local" for a in actions)
+    remote = sum(a.kind == "delete_remote" for a in actions)
+    return (f"{local + remote} planned deletions ({local} on this device, "
+            f"{remote} on the remote; {tracked} previously tracked)")
+
+
+def deletion_token(actions, local, remote, scope):
+    """Fingerprint exactly the destructive part of the plan, not unrelated uploads."""
+    rows = []
+    for a in sorted((a for a in actions if is_deletion(a)), key=lambda a: (a.kind, a.path)):
+        e = (local if a.kind == "delete_local" else remote)[a.path]
+        rows.append((a.kind, a.path, e.hash, e.md5, e.id, e.size, e.mtime))
+    return hashlib.sha256(json.dumps([scope, rows], ensure_ascii=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def execute(actions: list[Action], local, remote, state, device: str,
@@ -207,8 +239,12 @@ def execute(actions: list[Action], local, remote, state, device: str,
                 progress(event, action, size)
             except Exception:
                 pass  # status reporting must never change sync behavior
+    def check_remote(path, expected):
+        if hasattr(remote, "assert_current"):
+            remote.assert_current(path, expected)
 
     def upload(path):
+        local.assert_current(path)
         e = local.entry(path)
         r = remote.upload(local.abspath(path), path, e.mtime)
         if not same_content(e, r):
@@ -219,15 +255,25 @@ def execute(actions: list[Action], local, remote, state, device: str,
     def download(path):
         r = remote.entry(path)
         tmp = local.temp_path(path)
-        remote.download(r, tmp)
-        r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
-        e = local.finish_download(tmp, path, r)
-        state.set(path, e.hash, e.md5)
-        notify("downloaded", a, e.size)
+        try:
+            remote.download(r, tmp)
+            r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
+            e = local.finish_download(tmp, path, r)
+            state.set(path, e.hash, e.md5)
+            notify("downloaded", a, e.size)
+        finally:
+            # Remove only this transfer's staging file; the destination is never unlinked.
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     for a in actions:
         notify("begin", a)
         try:
+            relative(a.path)
+            if a.dest is not None:
+                relative(a.dest)
             if a.kind == "record":
                 e = local.entry(a.path)
                 state.set(a.path, e.hash, e.md5)
@@ -236,23 +282,29 @@ def execute(actions: list[Action], local, remote, state, device: str,
             elif a.kind == "download":
                 download(a.path)
             elif a.kind == "delete_local":
+                check_remote(a.path, None)
                 local.trash(a.path)
                 state.remove(a.path)
             elif a.kind == "delete_remote":
+                local.assert_current(a.path)
                 remote.trash(a.path)
                 state.remove(a.path)
             elif a.kind == "move_local":
                 e = local.entry(a.path)
+                check_remote(a.path, None)
+                check_remote(a.dest, remote.entry(a.dest))
                 local.move(a.path, a.dest)
                 state.remove(a.path)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "move_remote":
+                local.assert_current(a.path)
+                local.assert_current(a.dest)
                 remote.move(a.path, a.dest)
                 state.remove(a.path)
                 e = local.entry(a.dest)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "conflict":
-                new = a.dest or conflict_name(a.path, device, stamp)
+                new = a.dest or conflict_name(a.path, device, stamp + "-" + uuid.uuid4().hex[:12])
                 local.move(a.path, new)
                 upload(new)
                 download(a.path)

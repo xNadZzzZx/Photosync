@@ -105,18 +105,18 @@ public final class Library {
 
     public static void setGroup(Context c, int g) { p(c).edit().putInt("photo_group", g).apply(); }
 
-    /** Date shown/grouped by: when taken, or when added (file date) for the "date added" orders. */
+    /** Date shown/grouped by: when taken, or when first added for the "date added" orders. */
     public static long dateOf(Context c, MediaRepo.Media m) {
         int s = photoSort(c);
-        return s == 2 || s == 3 ? m.file.lastModified() : m.date;
+        return s == 2 || s == 3 ? m.added : m.date;
     }
 
     public static List<MediaRepo.Media> sortedMedia(Context c, List<MediaRepo.Media> list) {
         List<MediaRepo.Media> out = new ArrayList<>(list);
         switch (photoSort(c)) {
             case 1: out.sort((a, b) -> Long.compare(a.date, b.date)); break;
-            case 2: out.sort((a, b) -> Long.compare(b.file.lastModified(), a.file.lastModified())); break;
-            case 3: out.sort((a, b) -> Long.compare(a.file.lastModified(), b.file.lastModified())); break;
+            case 2: out.sort((a, b) -> Long.compare(b.added, a.added)); break;
+            case 3: out.sort((a, b) -> Long.compare(a.added, b.added)); break;
             case 4: out.sort((a, b) -> a.name.compareToIgnoreCase(b.name)); break;
             case 5: out.sort((a, b) -> Long.compare(b.size, a.size)); break;
             default: out.sort((a, b) -> Long.compare(b.date, a.date)); break;

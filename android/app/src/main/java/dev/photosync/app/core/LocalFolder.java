@@ -2,6 +2,9 @@ package dev.photosync.app.core;
 
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -63,8 +66,10 @@ public class LocalFolder implements Sync.Local {
         for (File r : roots.values())     // e.g. SD card not mounted: never treat that as "everything deleted"
             if (!r.isDirectory()) throw new FileNotFoundException("Phone folder not found: " + r);
         entries.clear();
-        for (Map.Entry<String, File> r : roots.entrySet())
+        for (Map.Entry<String, File> r : roots.entrySet()) {
+            if (!r.getKey().isEmpty()) SafePaths.segment(r.getKey());
             walk(r.getValue(), r.getKey().isEmpty() ? "" : r.getKey() + "/");
+        }
         state.pruneCache(entries.keySet());
         state.commit();
         return new HashMap<>(entries);
@@ -76,15 +81,16 @@ public class LocalFolder implements Sync.Local {
         if (kids == null) throw new IOException("Incomplete local scan: cannot list " + dir);
         for (File f : kids) {
             if (skipped(f.getName())) continue;
-            String rel = prefix + f.getName();
-            BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+            String rel = SafePaths.child(prefix.isEmpty() ? "" : prefix.substring(0, prefix.length() - 1), f.getName());
+            BasicFileAttributes before = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (before.isSymbolicLink()) throw new IOException("Incomplete scan: symbolic link " + rel);
             if (before.isDirectory()) { walk(f, rel + "/"); continue; }
             if (!before.isRegularFile()) throw new IOException("Incomplete local scan: not a regular file: " + f);
             long size = before.size(), mt = before.lastModifiedTime().toMillis();
             String[] h = migrationMode ? null : state.cachedHash(rel, size, mt);
             if (h == null) {
                 h = hash(f);
-                BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!after.isRegularFile() || after.size() != size
                         || !before.lastModifiedTime().equals(after.lastModifiedTime())
                         || !Objects.equals(before.fileKey(), after.fileKey()))
@@ -98,24 +104,54 @@ public class LocalFolder implements Sync.Local {
     @Override public Sync.Entry entry(String path) { return entries.get(path); }
 
     @Override public File file(String path) {
-        if (roots.containsKey("")) return new File(roots.get(""), path);
+        SafePaths.relative(path);
+        if (roots.containsKey("")) return SafePaths.resolve(roots.get(""), path);
         int i = path.indexOf('/');
         File r = i > 0 ? roots.get(path.substring(0, i)) : null;
         if (r == null) throw new IllegalArgumentException("Not in a synced folder: " + path);
-        return new File(r, path.substring(i + 1));
+        return SafePaths.resolve(r, path.substring(i + 1));
     }
 
     /** True if a sync path belongs to one of these folders. */
     public boolean covers(String path) {
+        SafePaths.relative(path);
         if (roots.containsKey("")) return true;
         int i = path.indexOf('/');
         return i > 0 && roots.containsKey(path.substring(0, i));
     }
 
+    /** Recheck a planned path immediately before a mutation, including same-size edits. */
+    @Override public void assertCurrent(String path) throws IOException {
+        File root = roots.containsKey("") ? roots.get("") : roots.get(path.substring(0, path.indexOf('/')));
+        if (root == null || !root.isDirectory()) throw new IOException("Storage unavailable: " + path);
+        File f = file(path);
+        Sync.Entry expected = entries.get(path);
+        BasicFileAttributes before;
+        try { before = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+        catch (NoSuchFileException e) {
+            if (expected == null) return;
+            throw new IOException("Local file disappeared since scan: " + path, e);
+        }
+        if (expected == null || !before.isRegularFile())
+            throw new IOException("Local path changed since scan: " + path);
+        String[] h = hash(f);
+        BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!after.isRegularFile() || before.size() != after.size()
+                || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                || !Objects.equals(before.fileKey(), after.fileKey()))
+            throw new IOException("Local file changed during verification: " + path);
+        // Refresh the hash cache even if a same-size edit retained the original modification time.
+        state.cacheHash(path, after.size(), after.lastModifiedTime().toMillis(), h[0], h[1]);
+        if (!h[0].equals(expected.hash) || expected.size != after.size()
+                || expected.mtimeMs != after.lastModifiedTime().toMillis())
+            throw new IOException("Local file changed since scan: " + path);
+    }
+
     @Override public File tempFile(String path) throws IOException {
-        File t = new File(file(path).getPath() + TEMP_SUFFIX);
-        mkdirs(t.getParentFile());
-        return t;
+        File parent = file(path).getParentFile();
+        mkdirs(parent);
+        // Same directory as the destination, but never shared with another transfer.
+        return File.createTempFile(".photosync-", TEMP_SUFFIX, parent);
     }
 
     /** Online-only originals may come from an older cache. Never trust their length alone. */
@@ -133,12 +169,11 @@ public class LocalFolder implements Sync.Local {
         }
         if (remote.mtimeMs > 0) tmp.setLastModified(remote.mtimeMs);
         File dest = file(path);
-        if (migrationMode) {
-            java.nio.file.Files.move(tmp.toPath(), dest.toPath());
-        } else {
-            if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + dest);
-            if (!tmp.renameTo(dest)) throw new IOException("Cannot write " + dest);
-        }
+        assertCurrent(path);
+        // A single atomic rename: never unlink the original first. If the filesystem
+        // cannot do this, fail safely instead of falling back to delete + rename.
+        if (migrationMode) Files.move(tmp.toPath(), dest.toPath());
+            else Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         state.cacheHash(path, dest.length(), dest.lastModified(), h[0], h[1]);
         Sync.Entry e = new Sync.Entry(h[0], dest.length(), dest.lastModified(), null, h[1]);
         entries.put(path, e);
@@ -149,8 +184,10 @@ public class LocalFolder implements Sync.Local {
     @Override public void move(String src, String dst) throws IOException {
         File s = file(src), d = file(dst);
         mkdirs(d.getParentFile());
-        if (migrationMode) java.nio.file.Files.move(s.toPath(), d.toPath());
-        else if (!moveFile(s, d)) throw new IOException("Cannot move " + src + " to " + dst);
+        if (entries.containsKey(dst)) throw new IOException("Move destination already existed: " + dst);
+        assertCurrent(dst);
+        assertCurrent(src);
+        Files.move(s.toPath(), d.toPath()); // no replacement of an existing destination
         Sync.Entry e = entries.remove(src);
         state.cacheHash(dst, d.length(), d.lastModified(), e.hash, e.md5);
         entries.put(dst, new Sync.Entry(e.hash, d.length(), d.lastModified(), null, e.md5));
@@ -161,10 +198,11 @@ public class LocalFolder implements Sync.Local {
     @Override public void trash(String path) throws IOException {
         File s = file(path);
         String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
-        File d = new File(new File(trashRoot, day), path);
+        File d = SafePaths.resolve(trashRoot, day + "/" + path);
         mkdirs(d.getParentFile());
-        if (d.exists()) d = new File(d.getParentFile(), System.currentTimeMillis() + "_" + d.getName());
-        if (!moveFile(s, d)) throw new IOException("Cannot move " + path + " to trash");
+        if (d.exists()) d = new File(d.getParentFile(), UUID.randomUUID() + "_" + d.getName());
+        assertCurrent(path);
+        Files.move(s.toPath(), d.toPath()); // never overwrite a previous recovery copy
         entries.remove(path);
         changed(s);
     }

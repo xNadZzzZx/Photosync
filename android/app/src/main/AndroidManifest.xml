@@ -61,6 +61,9 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- A swipe dismisses progress for this run only; it does not stop synchronization. -->
+        <receiver android:name=".SyncNotificationReceiver" android:exported="false" />
+
         <!-- lets WorkManager show the "Syncing photos" notification during long syncs -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

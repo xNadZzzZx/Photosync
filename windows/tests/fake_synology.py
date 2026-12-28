@@ -17,13 +17,13 @@ FILES = {}            # nas path -> {"data": bytes, "mtime": int}
 DIRS = {"/photo"}
 SESSIONS = set()
 TASKS = {}
-CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0, "MD5_599": 0, "stops": 0}
+CFG = {"REQUIRE_OTP": False, "calls": 0, "md5_tasks": 0, "DIRECT_OK": True, "PORT": 0, "MD5_599": 0, "stops": 0, "CORRUPT_UPLOAD": False}
 SERVER_ID = "SID-1234"
 
 
 def reset():
     FILES.clear(); DIRS.clear(); DIRS.add("/photo"); SESSIONS.clear(); TASKS.clear()
-    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True, MD5_599=0, stops=0)
+    CFG.update(REQUIRE_OTP=False, calls=0, md5_tasks=0, DIRECT_OK=True, MD5_599=0, stops=0, CORRUPT_UPLOAD=False, INCOMPLETE_GETINFO=False, INCOMPLETE_LIST=False)
 
 
 def _paths(v):
@@ -159,11 +159,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "additional": {"size": len(f["data"]), "time": {"mtime": f["mtime"]}}}
                   for x, f in sorted(FILES.items()) if x.rsplit("/", 1)[0] == d]
         off, lim = int(p.get("offset", 0)), int(p.get("limit", 1000))
+        if CFG.get("INCOMPLETE_LIST"):
+            return self.ok({"files": [], "total": 1, "offset": off})
         return self.ok({"files": items[off:off + lim], "total": len(items), "offset": off})
 
     def List_getinfo(self, p):
         out = []
         for x in _paths(p["path"]):
+            if x in DIRS:
+                out.append({"name": x.rsplit("/", 1)[1], "path": x, "isdir": True})
+                continue
+            if CFG.get("INCOMPLETE_GETINFO"):
+                out.append({"path": x, "isdir": False})
+                continue
+            if x not in FILES:
+                out.append({"path": x, "error": {"code": 408}})
+                continue
             f = FILES[x]
             out.append({"name": x.rsplit("/", 1)[1], "path": x, "isdir": False,
                         "additional": {"size": len(f["data"]), "time": {"mtime": f["mtime"]}}})
@@ -185,8 +196,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in FILES and p.get("overwrite") not in ("true", "overwrite"):
             return self.err(414)
         mtime = int(p["mtime"]) // 1000 if p.get("mtime") else int(time.time())
-        if CFG.get("damage_upload") and data:
-            data = bytes([data[0] ^ 1]) + data[1:]
+        if (CFG["CORRUPT_UPLOAD"] or CFG.get("damage_upload")) and not fname.startswith(".") and data:
+            data = bytes([data[0] ^ 1]) + data[1:]  # corrupt the contents without changing the length
         FILES[path] = {"data": data, "mtime": mtime}
         return self.ok()
 
@@ -253,7 +264,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def Rename_rename(self, p):
         for x, name in zip(_paths(p["path"]), _paths(p["name"])):
-            FILES[x.rsplit("/", 1)[0] + "/" + name] = FILES.pop(x)
+            dest = x.rsplit("/", 1)[0] + "/" + name
+            if dest in FILES or dest in DIRS:
+                return self.err(414)
+            FILES[dest] = FILES.pop(x)
         return self.ok({"files": []})
 
 

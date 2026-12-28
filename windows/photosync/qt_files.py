@@ -5,16 +5,16 @@ from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl, QBuffer, QIODevice
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl, QBuffer, QIODevice, QMimeData, QItemSelectionModel
+from PySide6.QtGui import QDesktopServices, QPixmap, QShortcut, QKeySequence
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QFrame, QHeaderView,
+from PySide6.QtWidgets import (QApplication,QMenu,QAbstractItemView, QButtonGroup, QComboBox, QFrame, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
     QSplitter, QStackedWidget, QTableView, QVBoxLayout, QWidget)
 from .file_browser_model import TYPES, filter_files, scan_files, size_label
 from .gallery_model import is_link
-from .file_delete import move_to_trash, trash_path
+from .file_delete import move_many_to_trash, trash_path, checked_source
 from .qt_common import Tasks, title, button, decode_image
 
 COLUMNS=("Name","Modified","Type","Size","Folder")
@@ -115,6 +115,23 @@ class FilesTable(QAbstractTableModel):
         self._sort()
         self.endResetModel()
 
+class FileTableView(QTableView):
+    """Right-click on an existing selection never collapses it."""
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.RightButton:
+            index=self.indexAt(event.position().toPoint())
+            if index.isValid():
+                selection=self.selectionModel()
+                if not selection.isRowSelected(index.row(),index.parent()):
+                    selection.setCurrentIndex(index,QItemSelectionModel.SelectionFlag.ClearAndSelect |
+                                              QItemSelectionModel.SelectionFlag.Rows)
+                else:
+                    selection.setCurrentIndex(index,QItemSelectionModel.SelectionFlag.NoUpdate)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class FileBrowser(QWidget):
     def __init__(self,cli,parent=None):
         super().__init__(parent)
@@ -123,6 +140,7 @@ class FileBrowser(QWidget):
         self.source=""
         self.active=False
         self.scan=None
+        self.deleting=False
         self.selected=None
         self.preview_generation=0
         self.tasks=Tasks(self)
@@ -157,9 +175,18 @@ class FileBrowser(QWidget):
         filters.addStretch()
         layout.addLayout(filters)
         row=QHBoxLayout()
+        self.folder_path=""
+        self.folder_children={}
+        self.folder_up=button("‹ Up",self.folder_parent)
+        self.folder_up.setEnabled(False)
         self.folder=QComboBox()
         self.folder.addItem("All folders","")
         self.folder.setMinimumWidth(155)
+        self.folder.setMaximumWidth(360)
+        self.folder.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.folder.setMinimumContentsLength(18)
+        self.folder.setMaxVisibleItems(12)
+        self.folder.setToolTip("Choose a main folder, then browse its subfolders")
         self.date=QComboBox()
         for label,days in (("Any date",0),("Last 7 days",7),("Last 30 days",30),("Last year",365)):
             self.date.addItem(label,days)
@@ -167,6 +194,7 @@ class FileBrowser(QWidget):
         for k in TYPES:
             self.more.addItem(k,k)
         self.more.setToolTip("All file type filters")
+        row.addWidget(self.folder_up)
         row.addWidget(self.folder,1)
         row.addWidget(self.date)
         row.addWidget(self.more)
@@ -174,12 +202,12 @@ class FileBrowser(QWidget):
         row.addWidget(self.count)
         layout.addLayout(row)
         split=QSplitter(Qt.Orientation.Horizontal)
-        self.table=QTableView()
+        self.table=FileTableView()
         self.model=FilesTable(self)
         self.table.setModel(self.model)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(36)
@@ -191,7 +219,6 @@ class FileBrowser(QWidget):
         h.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
         for col,w in ((1,145),(2,90),(3,85)):
             self.table.setColumnWidth(col,w)
-        self.table.selectionModel().currentChanged.connect(self.select_row)
         self.table.doubleClicked.connect(lambda _:self.open_selected())
         split.addWidget(self.table)
         panel=QFrame()
@@ -236,11 +263,24 @@ class FileBrowser(QWidget):
         split.setStretchFactor(1,2)
         split.setSizes([700,390])
         layout.addWidget(split,1)
+        selection=QHBoxLayout()
+        selection.addWidget(button("Select all shown",self.table.selectAll))
+        selection.addWidget(button("Clear selection",self.table.clearSelection))
+        selection.addStretch()
+        self.selected_count=title("0 selected","Muted")
+        selection.addWidget(self.selected_count)
+        layout.addLayout(selection)
+        self.table.selectionModel().selectionChanged.connect(self.selection_changed)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.show_context_menu)
+        self.delete_shortcut=QShortcut(QKeySequence("Delete"),self.table)
+        self.delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.delete_shortcut.activated.connect(self.delete_selected)
         self.status=title("Enable FoneSync in settings to see your files.","Muted")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.search.textChanged.connect(self.apply_filter)
-        self.folder.currentIndexChanged.connect(self.apply_filter)
+        self.folder.activated.connect(self.folder_selected)
         self.date.currentIndexChanged.connect(self.apply_filter)
         self.more.currentIndexChanged.connect(lambda _:self.select_kind(self.more.currentData()))
         self.timer=QTimer(self)
@@ -265,11 +305,12 @@ class FileBrowser(QWidget):
         self.apply_filter()
 
     def refresh(self):
-        if self.scan is not None:
+        if self.scan is not None or self.deleting:
             return
         try:
             if not os.path.isfile(self.cli.CONFIG) or not self.cli.load_config()["files_enabled"]:
                 self.items=[]
+                self.rebuild_folders()
                 self.apply_filter()
                 self.status.setText("Enable FoneSync and save its local folder in Settings.")
                 return
@@ -277,6 +318,8 @@ class FileBrowser(QWidget):
             if path!=self.source:
                 self.source=path
                 self.items=[]
+                self.folder_path=""
+                self.rebuild_folders()
                 self.apply_filter()
             self.status.setText("Reading the local FoneSync library...")
             self.scan=self.tasks.submit(lambda:scan_files(path),self.loaded,self.failed)
@@ -287,32 +330,69 @@ class FileBrowser(QWidget):
         self.scan=None
         if items!=self.items:
             self.items=items
-            selected=self.folder.currentData()
-            self.folder.blockSignals(True)
-            self.folder.clear()
-            self.folder.addItem("All folders","")
-            folders=set()
-            for x in items:
-                parts=x.folder.split("/")
-                folders.update("/".join(parts[:i]) for i in range(1,len(parts)+1))
-            for name in sorted(folders,key=str.casefold):
-                self.folder.addItem(name,name)
-            self.folder.setCurrentIndex(max(0,self.folder.findData(selected)))
-            self.folder.blockSignals(False)
+            self.rebuild_folders()
             counts=Counter(x.kind for x in items)
             for k,b in self.types.items():
                 b.setText(f"{k}  {len(items) if k=='All files' else counts[k]:,}")
             self.apply_filter()
-        self.status.setText("Local synchronized files · search by name or folder · click a row to preview")
+        self.status.setText("Ctrl-click or Shift-click to select multiple files · Ctrl+A selects all shown · right-click selected files for actions")
 
     def failed(self,error):
         self.scan=None
         self.items=[]
+        self.rebuild_folders()
         self.apply_filter()
         self.status.setText("FoneSync unavailable: "+error)
 
+    def rebuild_folders(self):
+        children={}
+        for item in self.items:
+            parts=item.relative.split("/")[:-1]
+            parent=""
+            for part in parts:
+                full=parent+"/"+part if parent else part
+                children.setdefault(parent,set()).add(full)
+                children.setdefault(full,set())
+                parent=full
+        self.folder_children=children
+        while self.folder_path and self.folder_path not in children:
+            self.folder_path=self.folder_path.rpartition("/")[0]
+        self.show_folder_level()
+
+    def show_folder_level(self):
+        path=self.folder_path
+        self.folder.blockSignals(True)
+        self.folder.clear()
+        if path:
+            self.folder.addItem(path.rsplit("/",1)[-1]+" (all files)",path)
+            self.folder.addItem("All folders","")
+        else:
+            self.folder.addItem("All folders","")
+        for child in sorted(self.folder_children.get(path,()),key=str.casefold):
+            label=child.rsplit("/",1)[-1]
+            if self.folder_children.get(child):
+                label+="  ›"
+            self.folder.addItem(label,child)
+        self.folder.setCurrentIndex(0)
+        self.folder.blockSignals(False)
+        self.folder_up.setEnabled(bool(path))
+        self.folder.setToolTip(path or "All folders — choose a main folder")
+
+    def folder_selected(self,index):
+        path=self.folder.itemData(index)
+        if path is None:
+            return
+        self.folder_path=path
+        self.show_folder_level()
+        self.apply_filter()
+
+    def folder_parent(self):
+        self.folder_path=self.folder_path.rpartition("/")[0]
+        self.show_folder_level()
+        self.apply_filter()
+
     def apply_filter(self,*args):
-        rows=filter_files(self.items,self.search.text(),self.kind,self.folder.currentData() or "",self.date.currentData() or 0)
+        rows=filter_files(self.items,self.search.text(),self.kind,self.folder_path,self.date.currentData() or 0)
         self.clear_preview()
         self.model.replace(rows)
         self.count.setText(f"{len(rows):,} files")
@@ -331,11 +411,32 @@ class FileBrowser(QWidget):
         self.open_button.setEnabled(False)
         self.folder_button.setEnabled(False)
         self.delete_button.setEnabled(False)
+        self.delete_button.setText("Delete")
+        self.selected_count.setText("0 selected")
         self.preview_text.clear()
         self.picture.clear()
         self.preview.setCurrentWidget(self.preview_text)
 
-    def select_row(self,index,previous):
+    def selected_entries(self):
+        return [self.model.rows[index.row()] for index in self.table.selectionModel().selectedRows()
+                if 0<=index.row()<len(self.model.rows)]
+
+    def selection_changed(self,*args):
+        items=self.selected_entries()
+        if len(items)==1:
+            index=self.table.selectionModel().selectedRows()[0]
+            self.select_row(index)
+        else:
+            self.clear_preview()
+            if items:
+                self.name.setText(f"{len(items):,} files selected")
+                self.details.setText("Total size: "+size_label(sum(x.size for x in items)))
+                self.preview_text.setPlainText("Multiple files selected. Use Delete to move them to the FoneSync recycle bin.")
+        self.selected_count.setText(f"{len(items):,} selected")
+        self.delete_button.setText(f"Delete ({len(items):,})" if items else "Delete")
+        self.delete_button.setEnabled(bool(items) and not self.deleting)
+
+    def select_row(self,index,previous=None):
         self.clear_preview()
         if not index.isValid() or index.row()>=len(self.model.rows):
             return
@@ -409,36 +510,146 @@ class FileBrowser(QWidget):
         if self.selected:
             open_local(self.selected.path,self,True)
 
-    def delete_selected(self):
-        item=self.selected
-        if item is None:
+    def delete_selected(self,items=None,source=None):
+        items=list(self.selected_entries() if items is None else items)
+        root=self.source if source is None else source
+        if root!=self.source:
+            QMessageBox.warning(self,"FoneSync","The library changed. Review the selection again.")
             return
-        if getattr(self.window(),"busy",False):
-            QMessageBox.information(self,"FoneSync","Finish the current operation before deleting files.")
+        if not items or self.deleting:
+            return
+        window=self.window()
+        if getattr(window,"busy",False) or self.scan is not None:
+            QMessageBox.information(self,"FoneSync","Finish the current operation or library refresh before deleting files.")
             return
         msg=QMessageBox(self)
         msg.setIcon(QMessageBox.Icon.Warning)
-        msg.setWindowTitle("Delete from FoneSync?")
+        msg.setWindowTitle("Delete selected FoneSync files?")
         msg.setTextFormat(Qt.TextFormat.PlainText)
-        msg.setText("Move this file to the FoneSync recycle bin?\n\n"+item.relative)
-        msg.setInformativeText("When this file has already synchronized, the next sync can also delete its copy from the NAS and your other devices. Remote edits or files not yet synchronized may reappear. A recoverable local copy will be kept.")
+        msg.setText(f"Move {len(items):,} selected file(s) to the FoneSync recycle bin?\n\nTotal size: {size_label(sum(x.size for x in items))}")
+        msg.setInformativeText("Previously synchronized files may also be deleted from the NAS and your other devices during the next sync. Remote edits or files not yet synchronized may reappear. Recoverable local copies will be kept.")
+        paths=[x.relative for x in items[:1000]]
+        if len(items)>1000:
+            paths.append(f"... and {len(items)-1000:,} other selected files.")
+        msg.setDetailedText("\n".join(paths))
         msg.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel)
         msg.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        msg.button(QMessageBox.StandardButton.Yes).setText("Move to recycle bin")
+        msg.button(QMessageBox.StandardButton.Yes).setText("Move selected files to recycle bin")
         if msg.exec()!=QMessageBox.StandardButton.Yes:
             return
+        if getattr(window,"busy",False) or self.scan is not None:
+            QMessageBox.information(self,"FoneSync","The library is busy. Review your selection and try again.")
+            return
+        self.deleting=True
+        self.table.clearSelection()
         self.clear_preview()
+        def task():
+            try:
+                return move_many_to_trash(self.cli,root,items)
+            except Exception as e:
+                return {},[str(e)]
+        def done(result):
+            self.deleting=False
+            moved,errors=result
+            self.items=[x for x in self.items if x.relative not in moved]
+            self.rebuild_folders()
+            self.apply_filter()
+            text=f"{len(moved):,} of {len(items):,} selected files moved to the FoneSync recycle bin."
+            if errors:
+                text+="\nStopped: "+errors[0]+"\nFiles not moved remain in the library."
+                QMessageBox.warning(self,"FoneSync",text)
+            else:
+                QMessageBox.information(self,"FoneSync",text+"\nThe next synchronization will process these deletions.")
+            self.refresh()
+        window.work("Moving selected FoneSync files to recycle bin…",task,done)
+
+    def context_entries(self,pos):
+        index=self.table.indexAt(pos)
+        if not index.isValid():
+            return []
+        selection=self.table.selectionModel()
+        if not selection.isRowSelected(index.row(),index.parent()):
+            selection.setCurrentIndex(index,QItemSelectionModel.SelectionFlag.ClearAndSelect |
+                                      QItemSelectionModel.SelectionFlag.Rows)
+        return self.selected_entries()
+
+    def show_context_menu(self,pos):
+        items=self.context_entries(pos)
+        menu=self.context_menu(items)
         try:
-            target=move_to_trash(self.cli,self.source,item)
+            menu.exec(self.table.viewport().mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
+
+    def context_menu(self,items):
+        # Capture the exact selection and library, even if a refresh happens
+        # while the menu is open. Mutating actions retain the sync lock.
+        items=tuple(items)
+        root=self.source
+        menu=QMenu(self)
+        def add(text,fn,enabled=True):
+            action=menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(lambda checked=False:fn())
+            return action
+        busy=self.deleting or getattr(self.window(),"busy",False) or self.scan is not None
+        if items:
+            if len(items)==1:
+                add("Open file",lambda:self.context_open(root,items[0]))
+            if len({item.folder for item in items})==1:
+                add("Open containing folder",lambda:self.context_open(root,items[0],True))
+            suffix="" if len(items)==1 else f" ({len(items):,})"
+            menu.addSeparator()
+            add("Copy files"+suffix,lambda:self.copy_files(root,items))
+            add("Copy file names",lambda:QApplication.clipboard().setText("\n".join(x.name for x in items)))
+            add("Copy full paths",lambda:QApplication.clipboard().setText("\n".join(x.path for x in items)))
+            add("Properties",lambda:self.selection_properties(items))
+            menu.addSeparator()
+            add("Delete"+suffix+" to recycle bin…",lambda:self.delete_selected(items,root),not busy)
+            menu.addSeparator()
+        add("Select all shown",self.table.selectAll,bool(self.model.rows))
+        add("Clear selection",self.table.clearSelection,bool(self.selected_entries()))
+        add("Refresh",self.refresh,not busy)
+        add("Open FoneSync recycle bin",self.open_trash)
+        return menu
+
+    def context_open(self,root,item,folder=False):
+        try:
+            if root!=self.source or not os.path.isdir(root) or is_link(root):
+                raise OSError("The FoneSync library changed or is unavailable.")
+            path=checked_source(root,item)
+            open_local(path,self,folder)
         except (OSError,ValueError) as e:
             QMessageBox.warning(self,"FoneSync",str(e))
-            self.refresh()
-            return
-        self.items=[x for x in self.items if x.relative!=item.relative]
-        self.apply_filter()
-        self.status.setText("Moved to recycle bin. The next sync will process the deletion.")
-        self.refresh()
-        QMessageBox.information(self,"FoneSync","File moved to the recycle bin.\n\nRecoverable copy:\n"+target)
+
+    def copy_files(self,root,items):
+        try:
+            if root!=self.source or not os.path.isdir(root) or is_link(root):
+                raise OSError("The FoneSync library changed or is unavailable.")
+            paths=[checked_source(root,item) for item in items]
+            mime=QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+            # Windows Explorer paste should copy, not cut or move.
+            mime.setData('application/x-qt-windows-mime;value="Preferred DropEffect"',b"\x01\x00\x00\x00")
+            QApplication.clipboard().setMimeData(mime)
+            self.status.setText(f"{len(paths):,} file(s) copied to clipboard · paste into File Explorer")
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"FoneSync",str(e))
+
+    def selection_properties(self,items):
+        total=sum(x.size for x in items)
+        if len(items)==1:
+            x=items[0]
+            text=f"{x.name}\nType: {x.kind}\nSize: {size_label(x.size)} ({x.size:,} bytes)\nModified: {datetime.fromtimestamp(x.modified):%Y-%m-%d %H:%M}\nFolder: {x.folder}"
+        else:
+            text=f"{len(items):,} selected files\nTotal size: {size_label(total)} ({total:,} bytes)\nFolders: {len({x.folder for x in items}):,}"
+        box=QMessageBox(QMessageBox.Icon.Information,"FoneSync properties",text,QMessageBox.StandardButton.Ok,self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        paths=[x.relative for x in items[:1000]]
+        if len(items)>1000:
+            paths.append(f"… and {len(items)-1000:,} other files")
+        box.setDetailedText("\n".join(paths))
+        box.exec()
 
     def open_trash(self):
         try:

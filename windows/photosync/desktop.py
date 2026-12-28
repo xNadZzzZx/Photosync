@@ -157,25 +157,41 @@ def launch(cli):
             raise ValueError("Save your settings first.")
         return cli.load_config()
 
-    def run_sync(preview):
+    def run_sync(preview, review=False, approved_plan=None):
         def task():
             c = saved_cfg()
             if cli.background_pid():
                 raise ValueError("Pause background sync and wait for it to finish before running a manual sync.")
             if not cli.targets(c, None):
                 raise ValueError("Enable at least one sync target in Settings.")
-            lines = []
-            cli.sync_once(c, dry_run=preview, preview_log=lines.append)
-            return lines
-        def done(lines):
+            lines, pending = [], {}
+            cli.sync_once(c, dry_run=preview, preview_log=lines.append,
+                          approved_plan=approved_plan, approval_requests=pending)
+            return lines, pending
+        def done(result):
+            lines, pending = result
             refresh_log()
             if preview:
                 append("\nPREVIEW\n" + ("\n".join(lines) if lines else "No preview results. Check the log for errors."))
             status.set("Preview complete - check activity" if preview else "Sync pass complete - check activity for errors")
+            if review:
+                if not pending:
+                    messagebox.showinfo("Large deletions", "No large deletion plan found. Check the activity log.")
+                    return
+                options = "\n".join(f"{name}: {row[0]} — {row[2]}" for name,row in pending.items())
+                name = simpledialog.askstring("Choose deletion target", options + "\n\nEnter the target ID to review:")
+                if name not in pending:
+                    return
+                label, token, summary, paths = pending[name]
+                sample = "\n".join(paths[:10])
+                if messagebox.askyesno("Approve this deletion plan?", label + "\n" + summary + "\n" + sample
+                                       + "\n\nSee Preview for the full list. Only approve intentional deletions."):
+                    run_sync(False, approved_plan=(name, token))
         work("Preparing preview..." if preview else "Synchronizing...", task, done)
 
     button(bar, "Preview", lambda: run_sync(True), side="left", padx=3)
     button(bar, "Sync now", lambda: run_sync(False), side="left", padx=3)
+    button(bar, "Review large deletes", lambda: run_sync(True, review=True), side="left", padx=3)
 
     autostart = tk.BooleanVar(value=True)
     ac = ttk.Checkbutton(overview, text="Start PhotoSync when I sign in to Windows", variable=autostart)

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import uuid
 
 FROZEN = getattr(sys, "frozen", False)          # running as PhotoSync-x.y.z.exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
@@ -50,15 +51,17 @@ def _console():
         print()
     return own
 sys.path.insert(0, HERE)
-from photosync.engine import plan, migration_plan, execute, check_safety, skip_deleted, MassDeleteError  # noqa: E402
+from photosync.device_activity import valid_id  # noqa: E402
+from photosync.deletion_review import deletion_review, preview_action, target_name  # noqa: E402
+from photosync.engine import (plan, migration_plan, execute, check_safety, skip_deleted, MassDeleteError,
+                              deletion_count, deletion_token)  # noqa: E402
 from photosync.state import State  # noqa: E402
 from photosync.progress import Progress, FILE as PROGRESS_FILE  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
 from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
-from photosync import secret  # noqa: E402
-from photosync import health
+from photosync import secret, health, album_styles  # noqa: E402
 from photosync.version import VERSION  # noqa: E402
 
 DEFAULT_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
@@ -221,6 +224,40 @@ def ask(prompt, current):
 def yes(prompt, default):
     v = input(f"{prompt} [{'Y/n' if default else 'y/N'}] ").strip().lower()
     return default if not v else v in ("y", "yes")
+
+
+def activity_identity():
+    """An installation identifier, not the NAS authentication device token."""
+    path = os.path.join(APP_DIR, "device-identity.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            identity = json.load(f)["id"]
+        if not valid_id(identity):
+            raise ValueError("Invalid local device identity")
+        return identity
+    except FileNotFoundError:
+        identity = uuid.uuid4().hex
+        atomic_json(path, {"id": identity})
+        return identity
+
+
+def registered_devices(cfg):
+    """Read registry data from each enabled NAS library, without a sync."""
+    rows, errors = [], []
+    for label, key, make in targets(cfg, None):
+        if key not in ("nas", "nasfiles"):
+            continue
+        remote = None
+        try:
+            remote = make(None)
+            for record in remote.read_activity():
+                rows.append(dict(record, library="FoneSync" if key.endswith("files") else "PhotoSync"))
+        except Exception as e:
+            errors.append(f"{label}: {e}")
+        finally:
+            if remote is not None:
+                remote.logout()
+    return rows, errors
 
 
 def make_nas(cfg, state=None, otp=None, password=None):
@@ -410,10 +447,27 @@ def targets(cfg, db):
     return out
 
 
-def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
+def deletion_scope(cfg, name, remote):
+    files = name.endswith("files")
+    fields = [name, os.path.normcase(os.path.abspath(cfg["files_local_folder" if files else "local_folder"]))]
+    if name.startswith("nas"):
+        fields.extend(cfg.get(k, "") for k in ("nas_quickconnect_id", "nas_lan_url", "nas_user",
+                                                "files_nas_folder" if files else "nas_folder"))
+    elif name.startswith("proton"):
+        fields.extend(cfg.get(k, "") for k in ("proton_cli", "files_proton_folder" if files else "proton_folder"))
+    else:
+        fields.extend((cfg.get("files_drive_folder" if files else "drive_folder", ""),
+                       getattr(remote, "root_id", "")))
+    return fields
+
+
+def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
+              approved_plan=None, approval_requests=None):
     with Lock() as lk:
         if lk is None:
             log.info("Another sync is already running; skipping.")
+            if approval_requests is not None:
+                raise OSError("Another sync is already running. Review again when it finishes.")
             return
         db = State(os.path.join(APP_DIR, "state-sha256.db"))
         dbf = None                                          # FoneSync: its own folder and its own database
@@ -437,9 +491,15 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                     local = LocalFS(cfg["files_local_folder"] if files else cfg["local_folder"], sdb,
                                     os.path.join(APP_DIR, "trash-fonesync" if files else "trash"))
                     remote = make(ts)
+                    if not dry_run and hasattr(remote, "enable_activity"):
+                        try:
+                            remote.enable_activity(activity_identity(), cfg["device_name"])
+                        except Exception as e:
+                            log.warning("Device activity unavailable: %s", e)
                     t0 = time.time()
                     migration = cfg.get("migration_mode", False)
                     local.migration_mode = migration
+                    log.info("[%s] %s: checking local files", label, "Preview" if dry_run else "Sync")
                     L, S = local.scan(), ts.all()
                     libraries["FoneSync" if files else "PhotoSync"] = local
                     if isinstance(remote, Nas):
@@ -448,7 +508,9 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                         progress.stage(name, "listing")
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
                         remote.known = set(L) | set(S)
+                    log.info("[%s] Checking remote files", label)
                     R = remote.list_all()
+                    log.info("[%s] Compared %s local and %s remote files", label, len(L), len(R))
                     if migration:
                         (preview_log if dry_run else log.info)(f"[{label}] Migration mode · merging without deletions")
                     actions = migration_plan(L, R) if migration else plan(L, R, S, ts.md5s())
@@ -456,15 +518,36 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                         # photos deleted elsewhere: to this PC's Recycle bin, not uploaded again
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
+                    token = deletion_token(actions, L, R, deletion_scope(cfg, name, remote))
+                    problem = None
+                    try:
+                        check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
+                    except MassDeleteError as e:
+                        problem = e
+                    approved = approved_plan is not None and tuple(approved_plan) == (name, token)
+                    if approved_plan and approved_plan[0] == name and not approved and deletion_count(actions):
+                        problem = MassDeleteError("Deletion plan changed; review and approve it again.")
                     if dry_run:
                         preview_log(f"\n{label}: {len(L)} files on this PC, {len(R)} there. Would do {len(work)} changes:")
                         for a in work:
-                            preview_log(f"  {a.kind:13} {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"   ({a.reason})")
+                            preview_log("  " + preview_action(a, target_name(name, label)))
+                        if problem:
+                            log.info("[%s] Reviewing %s planned deletions", label, deletion_count(actions))
+                        sources = remote.deletion_sources(actions, L) if problem and hasattr(remote, "deletion_sources") else {}
+                        review = deletion_review(label, name, token, actions, len(S), sources, cfg["device_name"])
+                        if deletion_count(actions):
+                            preview_log(review.summary)
+                        if problem:
+                            if approval_requests is not None:
+                                preview_log("Your confirmation is required. Choose Review & confirm deletions to review the affected files and continue.")
+                                approval_requests[name] = review
+                            else:
+                                preview_log(f"Approval required. After reviewing: photosync sync --approve-delete-plan {name} {token}")
                         continue
+                    if problem and not approved and not allow_mass_delete:
+                        raise problem
                     if progress:
                         progress.plan(name, L, R, actions)
-                    if not allow_mass_delete:
-                        check_safety(actions, max(len(S), 1), cfg["max_deletes_without_asking"], cfg["max_delete_ratio"])
                     counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
                                      time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"),
                                      progress=(lambda event, action, size: progress.event(name, event, action, size)) if progress else None)
@@ -472,6 +555,11 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                         errors = counts.get("errors", 0)
                         progress.finish_target(name, "error" if errors else "complete",
                                                "See activity log for failed operations." if errors else "", errors)
+                    if name == "nas" and not counts.get("errors"):
+                        try:
+                            album_styles.sync_styles(sys.modules[__name__], cfg, remote)
+                        except Exception as e:
+                            log.warning("[%s] Album appearance sync unavailable: %s", label, e)
                     if work:
                         log.info(f"[{label}] sync finished in {time.time() - t0:.0f}s: " + ", ".join(
                             f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))
@@ -483,6 +571,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                     log.warning(f"[{label}] sync failed, will retry: {e}")
                     if progress:
                         progress.finish_target(name, "error", "Target unavailable or synchronization failed. See activity log.", 1)
+                    if dry_run:
+                        preview_log(f"{label}: CHECK FAILED — {e}")
                 finally:
                     if hasattr(remote, "logout"):
                         remote.logout()
@@ -520,7 +610,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
 
 def cmd_sync(args):
     try:
-        sync_once(load_config(), args.dry_run, args.allow_mass_delete)
+        sync_once(load_config(), args.dry_run, args.allow_mass_delete,
+                  approved_plan=getattr(args, "approve_delete_plan", None))
     except MassDeleteError as e:
         log.warning(str(e))
         sys.exit(2)
@@ -708,7 +799,11 @@ def main():
     sub.add_parser("setup", help="choose folders and sign in").set_defaults(fn=cmd_setup)
     s = sub.add_parser("sync")
     s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--allow-mass-delete", action="store_true")
+    approvals = s.add_mutually_exclusive_group()
+    approvals.add_argument("--allow-mass-delete", action="store_true",
+                           help="legacy broad override for this manual run; prefer --approve-delete-plan")
+    approvals.add_argument("--approve-delete-plan", nargs=2, metavar=("TARGET", "TOKEN"),
+                           help="approve only the exact target and token printed by Preview")
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("run").set_defaults(fn=cmd_run)
     sub.add_parser("status").set_defaults(fn=cmd_status)

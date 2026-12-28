@@ -21,6 +21,9 @@ import urllib.request
 import uuid
 
 from .engine import Entry
+from .safe_paths import relative, segment, child
+from .device_activity import DIRECTORY, valid_id, clean_record, source_for
+from . import album_styles
 
 QC_URL = "https://{}.quickconnect.to"          # last resort only (a web page, works for browsers)
 QC_GLOBAL = "https://global.quickconnect.to/Serv.php"
@@ -58,6 +61,10 @@ class NasError(Exception):
         self.code = code
 
 
+class IncompleteNasInfo(NasError):
+    """The NAS did not provide enough information to verify a file."""
+
+
 class NeedOtp(NasError):
     pass
 
@@ -79,13 +86,16 @@ class Nas:
             raise NasError("No NAS address set")
         self.user, self.password, self.otp = user, password, otp
         self.device_id = device_id
-        self.folder = "/" + folder.strip("/")
+        self.folder = "/" + relative(folder.strip("/"))
         self.state = state            # TargetState: caches NAS MD5s
         self.base = None
         self.apis = {}
         self.sid = None
         self.via = None
         self.entries: dict[str, Entry] = {}
+        self.activity_id = None
+        self.activity_name = ""
+        self.activity_events = {}
 
     # ------------------------------------------------------------------ connection
     # ------------------------------------------------------------------ QuickConnect
@@ -204,6 +214,10 @@ class Nas:
             except Exception:
                 pass
             try:
+                self.publish_activity()
+            except Exception:
+                pass  # advisory activity must not change synchronization outcomes
+            try:
                 self._raw("SYNO.API.Auth", "logout", {"session": "FileStation"})
             except Exception:
                 pass
@@ -269,7 +283,7 @@ class Nas:
 
     # ------------------------------------------------------------------ helpers
     def _abs(self, rel):
-        return f"{self.folder}/{rel}" if rel else self.folder
+        return f"{self.folder}/{relative(rel)}" if rel else self.folder
 
     def _mkdirs(self, nas_dir):
         parent, name = nas_dir.rsplit("/", 1)
@@ -277,15 +291,30 @@ class Nas:
                    {"folder_path": json.dumps([parent or "/"]), "name": json.dumps([name]), "force_parent": "true"})
 
     def _list_dir(self, nas_dir):
-        offset, out = 0, []
+        offset, out, names, expected_total = 0, [], set(), None
         while True:
             d = self._call("SYNO.FileStation.List", "list",
                            {"folder_path": nas_dir, "additional": json.dumps(["size", "time"]),
                             "offset": offset, "limit": 1000})
-            files = d.get("files", [])
+            try:
+                files, total = d["files"], int(d["total"])
+                if not isinstance(files, list) or total < 0 or int(d.get("offset", offset)) != offset:
+                    raise ValueError("Invalid listing")
+                if expected_total is not None and total != expected_total:
+                    raise ValueError("Directory changed while listing")
+                expected_total = total
+                for f in files:
+                    name = f["name"]
+                    if not isinstance(name, str) or not name or name in names or f.get("error"):
+                        raise ValueError("Incomplete or repeated entry")
+                    names.add(name)
+                if offset+len(files)>total or (not files and offset<total):
+                    raise ValueError("Incomplete listing")
+            except (KeyError, TypeError, ValueError, AttributeError) as e:
+                raise NasError("Could not verify complete NAS directory listing: "+nas_dir) from e
             out += files
             offset += len(files)
-            if not files or offset >= d.get("total", 0):
+            if offset == total:
                 return out
 
     def md5_of(self, nas_path, fallback=None, tries=3):
@@ -329,8 +358,71 @@ class Nas:
     def _info(self, nas_path):
         d = self._call("SYNO.FileStation.List", "getinfo",
                        {"path": json.dumps([nas_path]), "additional": json.dumps(["size", "time"])})
-        f = d["files"][0]
-        return int(f["additional"]["size"]), int(f["additional"]["time"]["mtime"])
+        try:
+            files=d["files"]
+            if not isinstance(files,list) or len(files)!=1 or not isinstance(files[0],dict):
+                raise ValueError("Unexpected getinfo reply")
+            f=files[0]
+            if f.get("error"):
+                code=int(f["error"]["code"])
+                raise NasError(f"NAS getinfo failed ({code})", code)
+            if f.get("isdir"):
+                raise NasError("Expected a file, found a folder: " + nas_path)
+            if f.get("path",nas_path)!=nas_path:
+                raise ValueError("NAS returned a different path")
+            size,mtime=int(f["additional"]["size"]),int(f["additional"]["time"]["mtime"])
+            if size<0:
+                raise ValueError("Invalid size")
+            return size,mtime
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
+            raise IncompleteNasInfo("NAS file information incomplete: "+nas_path) from e
+
+    def _confirm_absent(self, rel):
+        # Some DSM versions return a getinfo row without 'additional' for a
+        # missing file. Never interpret that alone as proof of deletion.
+        # Independently confirm absence in a complete parent listing.
+        absolute=self._abs(rel)
+        parent,name=absolute.rsplit("/",1)
+        while True:
+            try:
+                rows=self._list_dir(parent)
+            except NasError as e:
+                if e.code != 408 or parent == self.folder or not parent.startswith(self.folder+"/"):
+                    raise
+                parent,name=parent.rsplit("/",1)
+                continue
+            if any(row["name"].casefold()==name.casefold() for row in rows):
+                raise NasError("Cannot verify absence; NAS path or parent still exists: "+rel)
+            return
+
+    def assert_current(self, rel, expected):
+        """Verify remote bytes without trusting the shared index or local cache."""
+        absolute = self._abs(rel)
+        try:
+            before = self._info(absolute)
+        except IncompleteNasInfo:
+            if expected is not None:
+                raise
+            self._confirm_absent(rel)
+            return
+        except NasError as e:
+            if e.code == 408 and expected is None:
+                return
+            if e.code == 408 and self.state:
+                self.state.forget_remote(rel)
+            raise
+        if expected is None:
+            raise NasError("NAS path appeared since scan: " + rel)
+        actual = self.md5_of(absolute)
+        after = self._info(absolute)
+        if before != after or len(actual) != 32:
+            raise NasError("NAS file changed during verification: " + rel)
+        if self.state:
+            self.state.cache_remote_md5(rel, *after, actual)
+        if expected.size != after[0] or int(expected.mtime) != after[1] or expected.md5 != actual:
+            self.entries[rel] = Entry("md5:" + actual, after[0], float(after[1]), absolute, md5=actual)
+            self._index_changed = True
+            raise NasError("NAS file changed since scan: " + rel)
 
     # ------------------------------------------------------------------ Remote interface
     def inventory(self, create=False):
@@ -348,9 +440,9 @@ class Nas:
             rel_dir = stack.pop()
             for f in self._list_dir(self._abs(rel_dir)):
                 name = f["name"]
+                rel = child(rel_dir, name)
                 if name.startswith(".") or name.startswith("#") or name == "@eaDir":
                     continue        # hidden files, #recycle, Synology thumbnails
-                rel = f"{rel_dir}/{name}" if rel_dir else name
                 if f.get("isdir"):
                     stack.append(rel)
                 else:
@@ -405,14 +497,35 @@ class Nas:
     def upload(self, local_path, rel, mtime) -> Entry:
         nas_path = self._abs(rel)
         nas_dir, name = nas_path.rsplit("/", 1)
-        size = os.path.getsize(local_path)
-        self._raw_upload(local_path, nas_dir, name, mtime)
+        before = os.stat(local_path)
+        size = before.st_size
+        expected = _local_md5(local_path)
+
+        def unchanged():
+            current = os.stat(local_path)
+            return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
+                current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+
+        if not unchanged():
+            raise NasError(f"Local file changed while preparing upload: {rel}")
+        previous = self.entries.get(rel)
+        if self.migration_mode and previous is not None:
+            raise NasError(f"Migration cannot overwrite {rel}")
+        if previous is not None:
+            self.assert_current(rel, previous)
+        # Invalidate the old fingerprint before writing. A failed transfer may have changed the NAS.
+        if self.state:
+            self.state.forget_remote(rel)
+        self.entries.pop(rel, None)
+        self._index_changed = True
+        self._raw_upload(local_path, nas_dir, name, mtime, overwrite=previous is not None)
         nsize, nmtime = self._info(nas_path)
         if nsize != size:
             raise NasError(f"Upload to NAS incomplete ({nsize} of {size} bytes)")
+        # Check the actual remote bytes, never the source file alone.
         md5 = self.md5_of(nas_path)
-        if md5 != _local_md5(local_path):
-            raise NasError("NAS upload checksum mismatch")
+        if md5 != expected or self._info(nas_path) != (nsize, nmtime) or not unchanged():
+            raise NasError(f"NAS upload verification failed: {rel}")
         if self.state:
             self.state.cache_remote_md5(rel, nsize, nmtime, md5)
         e = Entry("md5:" + md5, nsize, float(nmtime), nas_path, md5=md5)
@@ -420,8 +533,7 @@ class Nas:
         self._index_changed = True
         return e
 
-    def _raw_upload(self, local_path, nas_dir, name, mtime):
-        overwrite = not self.migration_mode or name == self.INDEX
+    def _raw_upload(self, local_path, nas_dir, name, mtime, overwrite=True):
         fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true" if overwrite else "false"}
         if mtime:
             fields["mtime"] = str(int(mtime * 1000))
@@ -452,7 +564,7 @@ class Nas:
             code = res.get("error", {}).get("code")
             if code in SESSION_LOST:
                 self._login()
-                return self._raw_upload(local_path, nas_dir, name, mtime)
+                return self._raw_upload(local_path, nas_dir, name, mtime, overwrite=overwrite)
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
 
     # ------------------------------------------------------------------ shared fingerprint list
@@ -490,7 +602,7 @@ class Nas:
 
     def save_index(self):
         """Writes the fingerprint list so a new device needn't ask the NAS for every MD5."""
-        if not self._index_changed or not self.entries:
+        if not self._index_changed:
             return
         files = {rel: [str(e.size), str(int(e.mtime)), e.md5] for rel, e in self.entries.items() if e.md5}
         deleted = dict(self._read_index().get("deleted", {}) or {})     # keep other devices' notes
@@ -506,6 +618,130 @@ class Nas:
             self._raw_upload(tmp, self.folder, self.INDEX, 0)
             self._index_changed = False
             Nas._wrote_index = True
+        finally:
+            os.unlink(tmp)
+
+    def enable_activity(self, identity, name):
+        if valid_id(identity):
+            self.activity_id = identity
+            self.activity_name = str(name)[:100]
+
+    def _read_activity_file(self, identity):
+        if not valid_id(identity):
+            raise ValueError("Invalid device identity")
+        path = self._abs(DIRECTORY + "/" + identity + ".json")
+        r = self._raw("SYNO.FileStation.Download", "download",
+                      {"path": json.dumps([path]), "mode": "download"}, raw=True, timeout=120)
+        with r:
+            data = r.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024:
+            raise NasError("Device activity record too large")
+        raw = json.loads(data)
+        if isinstance(raw, dict) and raw.get("success") is False:
+            code = raw.get("error", {}).get("code")
+            if code == 408:
+                return None
+            raise NasError("Cannot read device activity", code)
+        record = clean_record(raw, identity)
+        if record is None:
+            raise NasError("Invalid device activity record")
+        return record
+
+    def read_activity(self):
+        if not self.sid:
+            self.connect()
+        try:
+            rows = self._list_dir(self._abs(DIRECTORY))
+        except NasError as e:
+            if e.code == 408:
+                return []
+            raise
+        records = []
+        for f in rows:
+            name = f.get("name", "")
+            if f.get("isdir") or not name.endswith(".json") or not valid_id(name[:-5]):
+                continue
+            record = self._read_activity_file(name[:-5])
+            if record is not None:
+                records.append(record)
+        return records
+
+    def deletion_sources(self, actions, local):
+        if not any(a.kind == "delete_local" for a in actions):
+            return {}
+        try:
+            records = self.read_activity()
+            if not records:
+                return {}
+            notes = self._read_index().get("deleted", {}) or {}
+            return {a.path: source_for(a.path, local.get(a.path), notes, records)
+                    for a in actions if a.kind == "delete_local"}
+        except Exception:
+            return {}  # never infer identity or alter a plan on an unavailable record
+
+    def publish_activity(self):
+        if not self.activity_id:
+            return
+        import tempfile
+        identity = self.activity_id
+        existing = self._read_activity_file(identity)
+        events = dict(existing["deleted"]) if existing else {}
+        events.update(self.activity_events)
+        record = clean_record({"v": 1, "id": identity, "name": self.activity_name,
+                               "platform": "Windows", "seen": int(time.time()),
+                               "deleted": events}, identity)
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(record, f, ensure_ascii=True)
+            self._raw_upload(tmp, self._abs(DIRECTORY), identity + ".json", 0)
+            self.activity_events.clear()
+        finally:
+            os.unlink(tmp)
+
+    def read_album_style_records(self):
+        if not self.sid:
+            self.connect()
+        try:
+            rows = self._list_dir(self._abs(album_styles.DIRECTORY))
+        except NasError as e:
+            if e.code == 408:
+                return {}
+            raise
+        records = {}
+        total = 0
+        for f in rows:
+            name = f.get("name", "")
+            if f.get("isdir") or not name.endswith(".json") or not valid_id(name[:-5]):
+                continue
+            if len(records) >= album_styles.MAX_DEVICES:
+                raise NasError("Too many album appearance records")
+            path = self._abs(album_styles.DIRECTORY + "/" + name)
+            r = self._raw("SYNO.FileStation.Download", "download",
+                          {"path": json.dumps([path]), "mode": "download"}, raw=True, timeout=120)
+            with r:
+                data = r.read(album_styles.MAX_BYTES + 1)
+            total += len(data)
+            if len(data) > album_styles.MAX_BYTES or total > 32 * 1024 * 1024:
+                raise NasError("Album appearance metadata exceeds the size limit")
+            raw = json.loads(data)
+            if isinstance(raw, dict) and raw.get("success") is False:
+                raise NasError("Could not read album appearance", raw.get("error", {}).get("code"))
+            records[name[:-5]] = album_styles.validate_record(raw, name[:-5])
+        return records
+
+    def write_album_style_record(self, record):
+        import tempfile
+        identity = record.get("id")
+        record = album_styles.validate_record(record, identity)
+        data = json.dumps(record, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        if len(data) > album_styles.MAX_BYTES:
+            raise NasError("Album appearance metadata exceeds the size limit")
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            self._raw_upload(tmp, self._abs(album_styles.DIRECTORY), identity + ".json", 0)
         finally:
             os.unlink(tmp)
 
@@ -538,13 +774,17 @@ class Nas:
             self._index_changed = True
 
     def trash(self, rel):
-        e = self.entries.pop(rel)
-        self._index_changed = True
+        e = self.entries[rel]
         if self._tomb is None:
             self._load_index()
-        if e.md5:                       # remember it, so a newly added device doesn't upload it again
-            self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
+        self.assert_current(rel, e)
         self._task("SYNO.FileStation.Delete", {"path": json.dumps([e.id]), "recursive": "false"})
+        del self.entries[rel]
+        self._index_changed = True
+        if e.md5:                       # record only a successful deletion
+            self._tomb[rel] = [str(e.size), e.md5, str(int(time.time()))]
+            if self.activity_id:
+                self.activity_events[rel] = list(self._tomb[rel])
         if self.state:
             self.state.forget_remote(rel)
 
@@ -554,6 +794,10 @@ class Nas:
         src_dir, src_name = e.id.rsplit("/", 1)
         dst_path = self._abs(dst)
         dst_dir, dst_name = dst_path.rsplit("/", 1)
+        if dst in self.entries:
+            raise NasError("NAS move destination already existed: " + dst)
+        self.assert_current(dst, None)
+        self.assert_current(src, e)
         cur = e.id
         if dst_dir != src_dir:
             self._mkdirs(dst_dir)
@@ -561,6 +805,7 @@ class Nas:
                                                       "overwrite": "false", "remove_src": "true"})
             cur = f"{dst_dir}/{src_name}"
         if dst_name != src_name:
+            self.assert_current(dst, None)
             self._call("SYNO.FileStation.Rename", "rename", {"path": json.dumps([cur]), "name": json.dumps([dst_name])})
         size, mtime = self._info(dst_path)
         if self.state:

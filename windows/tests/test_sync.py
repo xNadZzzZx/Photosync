@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from photosync.engine import Entry, plan, execute, check_safety, MassDeleteError  # noqa: E402
+from photosync.engine import Entry, Action, plan, execute, check_safety, MassDeleteError, deletion_token  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.engine import migration_plan
+from photosync.safe_paths import relative, segment  # noqa: E402
 from photosync.state import State  # noqa: E402
 
 
@@ -115,6 +116,75 @@ class SyncTests(unittest.TestCase):
     def both(self):
         self.pc.sync(); self.phone.sync(); self.pc.sync()
 
+    def test_unsafe_paths_abort_inventory_and_local_operations(self):
+        for name in ("../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
+                     "DCIM/../a.jpg", r"DCIM/a\b.jpg", "C:/file.jpg", "DCIM/CON.txt",
+                     "a.jpg:stream", "DCIM/.", "DCIM/.. ", "DCIM/ . ", "NUL",
+                     "LPT\u00b9.txt", "a\nb.jpg"):
+            with self.subTest(path=name):
+                with self.assertRaises(ValueError):
+                    relative(name)
+                with self.assertRaises(ValueError):
+                    LocalFS(self.phone.root, self.phone.db).abspath(name)
+        self.assertEqual(relative("DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg"),
+                         "DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg")
+        with self.assertRaises(ValueError):
+            segment("a/b.jpg")
+        self.phone.write("a.jpg", b"keep")
+        self.both()
+        before = self.phone.state.all()
+        self.drive.files["../outside.jpg"] = b"bad"
+        with self.assertRaises(ValueError):
+            self.phone.sync()
+        self.assertEqual(self.phone.state.all(), before)
+        self.assertEqual(self.phone.read("a.jpg"), b"keep")
+        self.assertFalse(os.path.exists(os.path.join(self.base, "outside.jpg")))
+
+    def test_trailing_spaces_and_dots_are_not_traversal(self):
+        names = ("Download/Brazil, Sao Paulo - Parque Ibirapeura park /photo.jpg ",
+                 "Download/Brazil, Sao Paulo - Parque Ibirapeura park/photo.jpg",
+                 "Download/another.folder./notes.txt")
+        if os.name == "nt":
+            for name in (names[0], names[2]):
+                with self.assertRaisesRegex(ValueError, "Windows cannot safely preserve"):
+                    relative(name)
+            # Do not silently trim the name and overwrite another Windows file.
+            self.phone.write(names[1], b"original")
+            self.both()
+            before = self.phone.state.all()
+            self.drive.files[names[0]] = b"distinct"
+            with self.assertRaisesRegex(ValueError, "Windows cannot safely preserve"):
+                self.phone.sync()
+            self.assertEqual(self.phone.read(names[1]), b"original")
+            self.assertEqual(self.phone.state.all(), before)
+            return
+        for i, name in enumerate(names):
+            self.phone.write(name, str(i).encode())
+        self.both()
+        self.assertEqual(self.pc.files(), set(names))
+        for i, name in enumerate(names):
+            self.assertEqual(self.pc.read(name), str(i).encode())
+            self.assertIn(name, self.pc.state.all())
+        self.assertEqual(self.pc.sync(), {})
+
+    def test_redirected_directory_does_not_redirect_download_or_get_skipped(self):
+        outside = os.path.join(self.base, "outside")
+        os.makedirs(outside)
+        target = os.path.join(outside, "keep.jpg")
+        with open(target, "wb") as f:
+            f.write(b"original")
+        try:
+            os.symlink(outside, os.path.join(self.phone.root, "redirect"), target_is_directory=True)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f"Creating a symbolic link not available: {e}")
+        lf = LocalFS(self.phone.root, self.phone.db)
+        with self.assertRaises(OSError):
+            lf.temp_path("redirect/keep.jpg")
+        with self.assertRaises(OSError):
+            lf.scan()
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"original")
+
     def test_new_files_reach_every_device(self):
         self.phone.write("IMG_1.jpg", b"one")
         self.pc.write("Holiday/IMG_2.jpg", b"two")
@@ -173,6 +243,52 @@ class SyncTests(unittest.TestCase):
         self.phone.write("a.jpg", b"v2 edited")
         self.both()
         self.assertEqual(self.pc.read("a.jpg"), b"v2 edited")
+
+    def test_failed_download_preserves_original_and_history(self):
+        self.pc.write("a.jpg", b"original")
+        self.both()
+        before = self.phone.state.all()
+        self.pc.write("a.jpg", b"new version")
+        self.pc.sync()
+
+        def interrupted(entry, tmp):
+            with open(tmp, "wb") as f:
+                f.write(b"partial")
+            raise OSError("simulated interrupted download")
+
+        def corrupted(entry, tmp):
+            with open(tmp, "wb") as f:
+                f.write(b"bad version")  # same length as the new version
+
+        for download in (interrupted, corrupted):
+            with patch.object(self.drive, "download", side_effect=download):
+                self.assertEqual(self.phone.sync().get("errors"), 1)
+            self.assertEqual(self.phone.read("a.jpg"), b"original")
+            self.assertEqual(self.phone.state.all(), before)
+            self.assertEqual(self.phone.files(), {"a.jpg"})
+
+        with patch("photosync.localfs.os.replace", side_effect=OSError("simulated replacement failure")):
+            self.assertEqual(self.phone.sync().get("errors"), 1)
+        self.assertEqual(self.phone.read("a.jpg"), b"original")
+        self.assertEqual(self.phone.state.all(), before)
+        self.assertEqual(self.phone.files(), {"a.jpg"})
+
+        self.phone.sync()
+        self.assertEqual(self.phone.read("a.jpg"), b"new version")
+        self.assertEqual(self.phone.state.all(), self.pc.state.all())
+        self.assertEqual(self.phone.files(), {"a.jpg"})
+
+    def test_staging_files_are_unique_and_beside_destination(self):
+        local = LocalFS(self.phone.root, self.phone.db)
+        first = local.temp_path("album/a.jpg")
+        second = local.temp_path("album/a.jpg")
+        try:
+            self.assertNotEqual(first, second)
+            self.assertEqual(os.path.dirname(first), os.path.dirname(local.abspath("album/a.jpg")))
+            self.assertEqual(local.scan(), {})
+        finally:
+            os.unlink(first)
+            os.unlink(second)
 
     def test_edit_on_both_keeps_both(self):
         self.pc.write("a.jpg", b"v1")
@@ -248,6 +364,32 @@ class SyncTests(unittest.TestCase):
         self.phone.sync()
         self.assertEqual(self.drive.files, {"a.jpg": b"photochanged"})
 
+    def test_same_size_edit_after_scan_is_not_deleted(self):
+        self.phone.write("a.jpg", b"original")
+        self.both()
+        local = LocalFS(self.phone.root, self.phone.db)
+        local.scan()
+        path = local.abspath("a.jpg")
+        before = os.stat(path)
+        with open(path, "wb") as f:
+            f.write(b"changed!")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaisesRegex(OSError, "changed since scan"):
+            local.trash("a.jpg")
+        self.assertEqual(self.phone.read("a.jpg"), b"changed!")
+
+    def test_new_file_during_download_is_not_overwritten(self):
+        self.pc.write("a.jpg", b"remote")
+        self.pc.sync()
+        local = LocalFS(self.phone.root, self.phone.db)
+        L = local.scan()
+        R = self.drive.list_all()
+        actions = plan(L, R, self.phone.state.all(), self.phone.state.md5s())
+        self.phone.write("a.jpg", b"created while syncing")
+        self.assertEqual(execute(actions, local, self.drive, self.phone.state, "phone", "x", lambda _: None), {"errors": 1})
+        self.assertEqual(self.phone.read("a.jpg"), b"created while syncing")
+        self.assertNotIn("a.jpg", self.phone.state.all())
+
     def test_mass_delete_is_blocked(self):
         for i in range(40):
             self.phone.write(f"{i}.jpg", str(i).encode())
@@ -257,6 +399,26 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(MassDeleteError):
             self.phone.sync()
         self.assertEqual(len(self.drive.files), 40)
+        # Explicit one-shot approval still permits the intended deletion.
+        counts = self.phone.sync(safety=False)
+        self.assertEqual(counts.get("delete_remote"), 40)
+        self.assertEqual(self.drive.files, {})
+
+    def test_independent_deletion_limits_and_plan_approval(self):
+        actions = [Action("delete_remote", f"album/{i}.jpg") for i in range(21)]
+        victims = {a.path: Entry("sha" + a.path, 10, 123, a.path, "md5") for a in actions}
+        with self.assertRaises(MassDeleteError):
+            check_safety(actions, 100000, 20, .25)
+        with self.assertRaises(MassDeleteError):
+            check_safety(actions[:2], 3, 20, .25)
+        check_safety(actions[:1], 1, 20, .25)
+        check_safety(actions[:20], 1000, 20, .25)
+        token = deletion_token(actions, {}, victims, "nas")
+        self.assertEqual(token, deletion_token(list(reversed(actions)), {}, victims, "nas"))
+        self.assertNotEqual(token, deletion_token(actions, {}, victims, "nasfiles"))
+        self.assertNotEqual(token, deletion_token(actions[:20], {}, victims, "nas"))
+        victims[actions[0].path].hash = "edited"
+        self.assertNotEqual(token, deletion_token(actions, {}, victims, "nas"))
 
     @unittest.skipIf(sys.platform == "win32", "Windows uses the Recycle Bin")
     def test_deleted_files_go_to_trash_not_gone(self):

@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 import dev.photosync.app.core.Sync;
+import dev.photosync.app.core.SafePaths;
 
 /**
  * Synology NAS through the File Station Web API. Same behaviour as nas.py on Windows:
@@ -63,7 +64,7 @@ public class NasClient implements Sync.Remote {
         if (candidates.isEmpty() && qcId == null) throw new NasException("No NAS address set", 0);
         this.user = user; this.password = password; this.cache = cache;
         this.deviceId = deviceId; this.otp = otp;
-        this.folder = "/" + folder.replaceAll("^/+|/+$", "");
+        this.folder = "/" + SafePaths.relative(folder.replaceAll("^/+|/+$", ""));
     }
 
     private static String strip(String u) { return u.replaceAll("/+$", ""); }
@@ -344,7 +345,7 @@ public class NasClient implements Sync.Remote {
     private static String arr(String s) { return new JSONArray().put(s).toString(); }
 
     // ------------------------------------------------------------------ helpers
-    private String abs(String rel) { return rel.isEmpty() ? folder : folder + "/" + rel; }
+    private String abs(String rel) { return rel.isEmpty() ? folder : folder + "/" + SafePaths.relative(rel); }
 
     private void mkdirs(String dir) throws IOException {
         int i = dir.lastIndexOf('/');
@@ -429,9 +430,35 @@ public class NasClient implements Sync.Remote {
         try {
             JSONObject f = call("SYNO.FileStation.List", "getinfo",
                     p("path", arr(nasPath), "additional", "[\"size\",\"time\"]")).getJSONArray("files").getJSONObject(0);
-            JSONObject a = f.optJSONObject("additional");
-            return new long[]{a.optLong("size", 0), a.optJSONObject("time").optLong("mtime", 0)};
+            JSONObject error = f.optJSONObject("error");
+            if (error != null) throw new NasException("NAS getinfo failed (" + error.optInt("code") + ")", error.optInt("code"));
+            if (f.optBoolean("isdir", false)) throw new IOException("Expected a file, found a folder: " + nasPath);
+            JSONObject a = f.getJSONObject("additional");
+            return new long[]{a.getLong("size"), a.getJSONObject("time").getLong("mtime")};
         } catch (org.json.JSONException | NullPointerException e) { throw new IOException("Unexpected NAS reply", e); }
+    }
+
+    /** Recheck a planned path against the NAS itself, bypassing cached checksums. */
+    @Override public void assertCurrent(String path, Sync.Entry expected) throws IOException {
+        String absolute = abs(path);
+        long[] before;
+        try { before = info(absolute); }
+        catch (NasException e) {
+            if (e.code == 408 && expected == null) return;
+            if (e.code == 408 && cache != null) cache.forgetRemote(path);
+            throw e;
+        }
+        if (expected == null) throw new IOException("NAS path appeared since scan: " + path);
+        String actual = md5Of(absolute);
+        long[] after = info(absolute);
+        if (!Arrays.equals(before, after) || !actual.matches("[0-9a-f]{32}"))
+            throw new IOException("NAS file changed during verification: " + path);
+        if (cache != null) cache.cacheRemoteMd5(path, after[0], after[1], actual);
+        if (expected.size != after[0] || expected.mtimeMs / 1000 != after[1] || !actual.equals(expected.md5)) {
+            entries.put(path, new Sync.Entry("md5:" + actual, after[0], after[1] * 1000, absolute, actual));
+            indexChanged = true;
+            throw new IOException("NAS file changed since scan: " + path);
+        }
     }
 
     // ------------------------------------------------------------------ Remote
@@ -446,8 +473,8 @@ public class NasClient implements Sync.Remote {
             String dir = stack.pop();
             for (JSONObject f : listDir(abs(dir))) {
                 String name = f.optString("name");
+                String rel = SafePaths.child(dir, name);
                 if (name.startsWith(".") || name.startsWith("#") || name.equals("@eaDir")) continue;
-                String rel = dir.isEmpty() ? name : dir + "/" + name;
                 if (f.optBoolean("isdir", false)) { stack.push(rel); continue; }
                 JSONObject a = f.optJSONObject("additional");
                 long size = a == null ? 0 : a.optLong("size", 0);
@@ -503,7 +530,8 @@ public class NasClient implements Sync.Remote {
         try {
             for (JSONObject f : listDir(folder)) {
                 String n = f.optString("name");
-                if (f.optBoolean("isdir", false) && !n.startsWith(".") && !n.startsWith("#") && !n.startsWith("@")) out.add(n);
+                if (f.optBoolean("isdir", false) && !n.startsWith(".") && !n.startsWith("#") && !n.startsWith("@"))
+                    out.add(SafePaths.segment(n));
             }
         } catch (NasException e) { if (e.code != 408) throw e; }
         return out;
@@ -512,12 +540,29 @@ public class NasClient implements Sync.Remote {
     @Override public Sync.Entry upload(File file, String rel, long mtimeMs) throws IOException {
         String nasPath = abs(rel);
         int i = nasPath.lastIndexOf('/');
-        rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs);
+        long size = file.length(), originalMtime = file.lastModified();
+        String expected = localMd5(file);
+        if (file.length() != size || file.lastModified() != originalMtime)
+            throw new IOException("Local file changed while preparing upload: " + rel);
+        Sync.Entry previous = entries.get(rel);
+        if (migrationMode && previous != null)
+            throw new NasException("Migration cannot overwrite " + rel, 0);
+        if (previous != null) assertCurrent(rel, previous);
+        // Invalidate the old fingerprint before writing: an unsuccessful upload may have changed the remote.
+        if (cache != null) cache.forgetRemote(rel);
+        entries.remove(rel);
+        indexChanged = true;
+        // New names must not overwrite a file created after this scan.
+        rawUpload(file, nasPath.substring(0, i), nasPath.substring(i + 1), mtimeMs, previous != null);
         long[] si = info(nasPath);
-        if (si[0] != file.length())
-            throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + file.length() + " bytes)", 0);
+        if (si[0] != size)
+            throw new NasException("Upload to NAS incomplete (" + si[0] + " of " + size + " bytes)", 0);
+        // Never substitute a local checksum for a checksum of the actual remote bytes.
         String md5 = md5Of(nasPath);
-        if (!md5.equals(localMd5(file))) throw new NasException("NAS upload checksum mismatch", 0);
+        long[] after = info(nasPath);
+        if (!expected.equals(md5) || !Arrays.equals(si, after)
+                || file.length() != size || file.lastModified() != originalMtime)
+            throw new IOException("NAS upload verification failed: " + rel);
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);
@@ -526,8 +571,12 @@ public class NasClient implements Sync.Remote {
     }
 
     private void rawUpload(File file, String dir, String name, long mtimeMs) throws IOException {
+        rawUpload(file, dir, name, mtimeMs, true);
+    }
+
+    private void rawUpload(File file, String dir, String name, long mtimeMs, boolean overwrite) throws IOException {
         Map<String, String> fields = form("SYNO.FileStation.Upload", "upload",
-                p("path", dir, "create_parents", "true", "overwrite", !migrationMode || INDEX.equals(name) ? "true" : "false"));
+                p("path", dir, "create_parents", "true", "overwrite", String.valueOf(overwrite)));
         fields.remove("_sid");
         if (mtimeMs > 0) fields.put("mtime", String.valueOf(mtimeMs));
         String boundary = "----PhotoSync" + UUID.randomUUID().toString().replace("-", "");
@@ -557,7 +606,7 @@ public class NasClient implements Sync.Remote {
         finally { c.disconnect(); }
         if (!res.optBoolean("success", false)) {
             int code = errorCode(res);
-            if (SESSION_LOST.contains(code)) { login(); rawUpload(file, dir, name, mtimeMs); return; }
+            if (SESSION_LOST.contains(code)) { login(); rawUpload(file, dir, name, mtimeMs, overwrite); return; }
             throw new NasException("Upload to NAS failed (" + code + ")", code);
         }
     }
@@ -577,6 +626,8 @@ public class NasClient implements Sync.Remote {
 
     /** rel -> {size, md5, unix time} of files deleted (into the NAS Recycle Bin), from all devices. */
     private Map<String, String[]> tomb;
+    private String activityId = "", activityName = "Android";
+    private final Map<String, String[]> activityEvents = new HashMap<>();
 
     private JSONObject readIndex() {
         try {
@@ -616,7 +667,7 @@ public class NasClient implements Sync.Remote {
 
     /** Writes the fingerprint list (call after a sync). */
     public void saveIndex() throws IOException {
-        if (!indexChanged || entries.isEmpty()) return;
+        if (!indexChanged) return;
         JSONObject files = new JSONObject();
         try {
             for (Map.Entry<String, Sync.Entry> e : entries.entrySet()) {
@@ -652,6 +703,116 @@ public class NasClient implements Sync.Remote {
             throw new NasException("NAS or local file changed; keeping original", 0);
     }
 
+    /** Advisory per-installation metadata, separate from the shared fingerprint index. */
+    public void enableActivity(String id, String name) {
+        if (id != null && id.matches("[0-9a-f]{32}")) {
+            activityId = id;
+            activityName = name == null ? "Android" : name.substring(0, Math.min(100, name.length()));
+        }
+    }
+
+    private JSONObject readActivity() throws IOException {
+        String path = abs(".photosync-devices/" + activityId + ".json");
+        HttpURLConnection h = open("SYNO.FileStation.Download", "download",
+                p("path", arr(path), "mode", "download"), 120000);
+        try (InputStream in = h.getInputStream()) {
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) != -1;) {
+                if (data.size() + n > 8 * 1024 * 1024) throw new IOException("Device activity record too large");
+                data.write(buf, 0, n);
+            }
+            JSONObject record = new JSONObject(data.toString("UTF-8"));
+            if (!record.optBoolean("success", true)) {
+                if (errorCode(record) == 408) return null;
+                throw new IOException("Cannot read device activity");
+            }
+            if (record.optInt("v") != 1 || !activityId.equals(record.optString("id")))
+                throw new IOException("Invalid device activity record");
+            return record;
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+        finally { h.disconnect(); }
+    }
+
+    public void publishActivity() throws IOException {
+        if (activityId.isEmpty() || sid == null) return;
+        try {
+            JSONObject old = readActivity();
+            Map<String, String[]> events = old == null ? new HashMap<>() : rows(old.optJSONObject("deleted"));
+            events.putAll(activityEvents);
+            long now = System.currentTimeMillis() / 1000;
+            List<Map.Entry<String, String[]>> retained = new ArrayList<>();
+            for (Map.Entry<String, String[]> row : events.entrySet()) {
+                try {
+                    long t = Long.parseLong(row.getValue()[2]);
+                    if (t >= now - 180L * 86400 && t <= now + 86400
+                            && Long.parseLong(row.getValue()[0]) >= 0
+                            && row.getValue()[1].matches("[0-9a-fA-F]{32}")) retained.add(row);
+                } catch (NumberFormatException ignored) {}
+            }
+            retained.sort((a,b) -> Long.compare(Long.parseLong(b.getValue()[2]), Long.parseLong(a.getValue()[2])));
+            JSONObject deleted = new JSONObject();
+            for (int i=0; i<Math.min(10000, retained.size()); i++) {
+                Map.Entry<String, String[]> e = retained.get(i);
+                deleted.put(e.getKey(), new JSONArray().put(e.getValue()[0]).put(e.getValue()[1]).put(e.getValue()[2]));
+            }
+            JSONObject root = new JSONObject().put("v",1).put("id",activityId).put("name",activityName)
+                    .put("platform","Android").put("seen",now).put("deleted",deleted);
+            File tmp = File.createTempFile("photosync-device", ".json");
+            try {
+                try (OutputStream o = new FileOutputStream(tmp)) { o.write(root.toString().getBytes(StandardCharsets.UTF_8)); }
+                rawUpload(tmp, abs(".photosync-devices"), activityId + ".json", 0);
+                activityEvents.clear();
+            } finally { tmp.delete(); }
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
+    /** Separate appearance metadata. Older clients ignore this hidden directory. */
+    private static final String ALBUM_STYLES = ".photosync-album-styles";
+    public Map<String,JSONObject> readAlbumStyleRecords() throws IOException {
+        List<JSONObject> files;
+        try { files = listDir(abs(ALBUM_STYLES)); }
+        catch (NasException e) { if (e.code == 408) return new HashMap<>(); throw e; }
+        Map<String,JSONObject> result = new HashMap<>();
+        long total = 0;
+        for (JSONObject file : files) {
+            String name = file.optString("name");
+            if (file.optBoolean("isdir") || !name.matches("[0-9a-f]{32}\\.json")) continue;
+            if (result.size() >= 128) throw new IOException("Too many album appearance records");
+            HttpURLConnection h = open("SYNO.FileStation.Download","download",
+                    p("path",arr(abs(ALBUM_STYLES+"/"+name)),"mode","download"),120000);
+            try (InputStream in = h.getInputStream()) {
+                ByteArrayOutputStream data = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                for (int count; (count = in.read(buf)) != -1;) {
+                    total += count;
+                    if (data.size()+count > 8*1024*1024 || total > 32L*1024*1024)
+                        throw new IOException("Album appearance metadata exceeds the size limit");
+                    data.write(buf,0,count);
+                }
+                JSONObject record = new JSONObject(data.toString("UTF-8"));
+                if (!record.optBoolean("success",true))
+                    throw new NasException("Cannot read album appearance",errorCode(record));
+                result.put(name.substring(0,32),record);
+            } catch (org.json.JSONException e) { throw new IOException(e); }
+            finally { h.disconnect(); }
+        }
+        return result;
+    }
+
+    public void writeAlbumStyleRecord(JSONObject record) throws IOException {
+        String id = record.optString("id");
+        if (!id.matches("[0-9a-f]{32}") || !id.equals(activityId) || record.optInt("v") != 1)
+            throw new IOException("Invalid album appearance device");
+        byte[] data = record.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > 8*1024*1024) throw new IOException("Album appearance metadata exceeds the size limit");
+        File tmp = File.createTempFile("photosync-albums",".json");
+        try {
+            try (OutputStream out = new FileOutputStream(tmp)) { out.write(data); }
+            rawUpload(tmp,abs(ALBUM_STYLES),id+".json",0);
+        } finally { tmp.delete(); }
+    }
+
     @Override public void download(Sync.Entry e, File dest) throws IOException {
         HttpURLConnection h = open("SYNO.FileStation.Download", "download", p("path", arr(e.id), "mode", "download"), 900000);
         try {
@@ -680,12 +841,18 @@ public class NasClient implements Sync.Remote {
     }
 
     @Override public void trash(String path) throws IOException {
-        Sync.Entry e = entries.remove(path);
-        indexChanged = true;
+        Sync.Entry e = entries.get(path);
+        if (e == null) throw new IOException("Missing planned NAS deletion: " + path);
         if (tomb == null) loadIndex();
-        if (e.md5 != null)                       // remember it, so a newly added device doesn't upload it again
-            tomb.put(path, new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)});
+        assertCurrent(path, e);
         task("SYNO.FileStation.Delete", p("path", arr(e.id), "recursive", "false"));
+        entries.remove(path);
+        indexChanged = true;
+        if (e.md5 != null) {
+            String[] event = new String[]{String.valueOf(e.size), e.md5, String.valueOf(System.currentTimeMillis() / 1000)};
+            tomb.put(path, event);
+            if (!activityId.isEmpty()) activityEvents.put(path, event);
+        }
         if (cache != null) cache.forgetRemote(path);
     }
 
@@ -696,6 +863,9 @@ public class NasClient implements Sync.Remote {
         String dstPath = abs(dst);
         int j = dstPath.lastIndexOf('/');
         String dstDir = dstPath.substring(0, j), dstName = dstPath.substring(j + 1);
+        if (entries.containsKey(dst)) throw new IOException("NAS move destination already existed: " + dst);
+        assertCurrent(dst, null);
+        assertCurrent(src, e);
         String cur = e.id;
         if (!dstDir.equals(srcDir)) {
             mkdirs(dstDir);
@@ -703,8 +873,10 @@ public class NasClient implements Sync.Remote {
                     "overwrite", "false", "remove_src", "true"));
             cur = dstDir + "/" + srcName;
         }
-        if (!dstName.equals(srcName))
+        if (!dstName.equals(srcName)) {
+            assertCurrent(dst, null);
             call("SYNO.FileStation.Rename", "rename", p("path", arr(cur), "name", arr(dstName)));
+        }
         long[] si = info(dstPath);
         if (cache != null) { cache.forgetRemote(src); cache.cacheRemoteMd5(dst, si[0], si[1], e.md5); }
         entries.remove(src);

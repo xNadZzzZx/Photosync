@@ -14,8 +14,9 @@ public final class NasVerification {
     static void reject(Operation op) throws IOException {
         try {
             op.run();
-        } catch (NasClient.NasException expected) {
+        } catch (IOException expected) {
             if (expected.getMessage().contains("checksum mismatch") ||
+                    expected.getMessage().startsWith("NAS upload verification failed: ") ||
                     expected.getMessage().contains("keeping original")) return;
             throw expected;
         }

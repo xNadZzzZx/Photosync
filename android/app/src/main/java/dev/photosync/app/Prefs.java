@@ -89,6 +89,16 @@ public final class Prefs {
     public static String nasFolder(Context c) { return get(c).getString("nas_folder", "/photo/PhotoSync"); }
     public static String nasDevice(Context c) { return get(c).getString("nas_did", ""); }
 
+    /** Separate installation ID, never the DSM authentication token. */
+    public static synchronized String activityId(Context c) {
+        String id = get(c).getString("activity_id", "");
+        if (!id.matches("[0-9a-f]{32}")) {
+            id = UUID.randomUUID().toString().replace("-", "");
+            if (!get(c).edit().putString("activity_id", id).commit()) return "";
+        }
+        return id;
+    }
+
     public static NasClient nas(Context c, NasClient.Md5Cache cache, String otp) throws NasClient.NasException {
         return nas(c, cache, otp, nasFolder(c));
     }

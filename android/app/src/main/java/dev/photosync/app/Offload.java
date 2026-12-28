@@ -250,25 +250,40 @@ public final class Offload extends SQLiteOpenHelper {
             return e != null ? e : real.entry(path);
         }
 
+        @Override public void assertCurrent(String path) throws IOException {
+            real.assertCurrent(path);
+            if (!enabled) return;
+            Sync.Entry e = cloud.get(path);
+            Row r = off.row(path);
+            if (e == null ? r != null && real.entry(path) == null
+                    : r == null || !Objects.equals(e.hash, r.hash) || e.size != r.size || e.mtimeMs != r.mtime)
+                throw new IOException("Online-only file changed since scan: " + path);
+        }
+
         @Override public File file(String path) { return real.file(path); }
 
         @Override public File tempFile(String path) throws IOException { return real.tempFile(path); }
 
         @Override public Sync.Entry finishDownload(File tmp, String path, Sync.Entry remote) throws IOException {
+            if (enabled && (cloud.containsKey(path) || off.row(path) != null)) assertCurrent(path);
             Sync.Entry e = real.finishDownload(tmp, path, remote);   // changed elsewhere: the new version comes down
             if (cloud.remove(path) != null) off.remove(path);
             return e;
         }
 
         @Override public void move(String src, String dst) throws IOException {
-            Sync.Entry e = cloud.remove(src);
+            if (entry(dst) != null) throw new IOException("Move destination already exists: " + dst);
+            assertCurrent(dst);
+            Sync.Entry e = cloud.get(src);
             if (e == null) { real.move(src, dst); return; }
+            assertCurrent(src);
             off.rename(src, dst);
+            cloud.remove(src);
             cloud.put(dst, e);
         }
 
         @Override public void trash(String path) throws IOException {
-            if (cloud.remove(path) != null) { off.remove(path); return; }   // deleted elsewhere: just forget it
+            if (cloud.containsKey(path)) { assertCurrent(path); off.remove(path); cloud.remove(path); return; }   // deleted elsewhere: just forget it
             real.trash(path);
         }
 

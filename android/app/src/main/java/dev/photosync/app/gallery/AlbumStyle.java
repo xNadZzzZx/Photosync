@@ -16,7 +16,8 @@ import dev.photosync.app.Prefs;
 
 /**
  * Your own look for an album: a colour, an emoji and/or one of its pictures as its icon.
- * Shown on the album tile and on the album badge of every picture in it. Kept on this device.
+ * Shown on the album tile and on the album badge of every picture in it.
+ * Shared public album appearance is synchronized through the PhotoSync NAS library.
  */
 public final class AlbumStyle {
     public int color;          // 0 = none
@@ -52,6 +53,8 @@ public final class AlbumStyle {
     /** The album's look, or null when it has none. */
     public static AlbumStyle of(Context c, File dir) {
         if (dir == null) return null;
+        AlbumStyle shared = SharedAlbumStyles.lookup(c,dir);
+        if (shared != null) return shared.empty() ? null : shared;
         AlbumStyle s = all(c).get(dir.getPath());
         return s == null || s.empty() ? null : s;
     }
@@ -64,12 +67,17 @@ public final class AlbumStyle {
             all(c).put(dir.getPath(), s);
         }
         e.apply();
+        try { SharedAlbumStyles.edit(c,dir,s); }
+        catch (Exception ex) { android.util.Log.w("PhotoSync","Could not save shared album appearance",ex);
+            Toast.makeText(c,"Appearance sync unavailable; see sync activity",Toast.LENGTH_SHORT).show(); }
     }
 
     /** Keeps the look when an album is renamed. */
     public static synchronized void moved(Context c, File from, File to) {
-        AlbumStyle s = all(c).get(from.getPath());
-        if (s == null) return;
+        AlbumStyle original = of(c,from);
+        if (original == null) return;
+        AlbumStyle s = new AlbumStyle();
+        s.color=original.color; s.emoji=original.emoji; s.cover=original.cover;
         if (s.cover.startsWith(from.getPath() + "/")) s.cover = to.getPath() + s.cover.substring(from.getPath().length());
         set(c, from, null);
         set(c, to, s);

@@ -29,6 +29,7 @@ public class SyncSimulation {
         Map<String, String> idToPath = new HashMap<>();
         Set<String> md5Only = new HashSet<>();   // paths for which "Drive" reports no SHA-256
         int uploads, downloads, n;
+        boolean interruptDownload, corruptDownload;
         Sync.Entry mk(String p) {
             n++; String id = "id" + n; idToPath.put(id, p);
             byte[] b = files.get(p);
@@ -47,7 +48,17 @@ public class SyncSimulation {
             uploads++; files.put(p, Files.readAllBytes(f.toPath())); Sync.Entry e = mk(p); entries.put(p, e); return e;
         }
         public void download(Sync.Entry e, File dest) throws IOException {
-            downloads++; Files.write(dest.toPath(), files.get(idToPath.get(e.id)));
+            downloads++;
+            byte[] data = files.get(idToPath.get(e.id));
+            if (interruptDownload) {
+                Files.write(dest.toPath(), Arrays.copyOf(data, data.length / 2));
+                throw new IOException("Simulated interrupted download");
+            }
+            if (corruptDownload) {
+                data = data.clone();
+                data[0] ^= 1;
+            }
+            Files.write(dest.toPath(), data);
         }
         public void trash(String p) { files.remove(p); entries.remove(p); }
         public void move(String s, String d) {
@@ -123,6 +134,67 @@ public class SyncSimulation {
         check(samsung.files().equals(imported.files.keySet()) && imported.files.size() == 5
                 && new String(imported.files.get("Pictures/c (conflict import 2).jpg")).equals("changed")
                 && samsung.sync().isEmpty(), "migration restores missing files, preserves conflicts and resumes normally");
+        long originalDate = MediaDates.exif("2015:06:15 12:00:00", "+02:00");
+        check(originalDate > 0 && originalDate == MediaDates.video("20150615T100000.000Z"),
+                "capture date preserves EXIF offset and video creation timestamp");
+        long namedDate = MediaDates.filename("IMG_20150615_120000.jpg");
+        check(namedDate > 0 && MediaDates.filename("IMG_20230231.jpg") == 0,
+                "filename dates are recognized and invalid calendar dates rejected");
+        check(MediaDates.capture(originalDate, 200, namedDate, 300) == originalDate
+                && MediaDates.capture(0, 300, namedDate, 300) == namedDate,
+                "embedded capture date outranks import date; filename fallback beats copied file time");
+        for (String invalid : new String[]{"../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
+                "DCIM/../a.jpg", "DCIM/a\\b.jpg", "C:/file.jpg", "DCIM/CON.txt", "a.jpg:stream",
+                "DCIM/.", "DCIM/.. ", "DCIM/ . ", "DCIM/... "}) {
+            boolean rejected = false;
+            try { SafePaths.relative(invalid); } catch (IllegalArgumentException e) { rejected = true; }
+            check(rejected, "unsafe path rejected: " + invalid);
+        }
+        check(SafePaths.relative("DCIM/Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105.jpg").startsWith("DCIM/"),
+                "ordinary Unicode and spaces are accepted");
+        File protectedRoot = new File(base, "path-protection");
+        File outside = new File(base, "outside");
+        protectedRoot.mkdirs(); outside.mkdirs();
+        File untouched = new File(outside, "keep.jpg");
+        Files.write(untouched.toPath(), "original".getBytes());
+        LocalFolder protectedLocal = new LocalFolder(protectedRoot, new File(base, "path-trash"), new MemState(), null);
+        boolean pathBlocked = false;
+        try { protectedLocal.tempFile("../outside/keep.jpg"); } catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked && new String(Files.readAllBytes(untouched.toPath())).equals("original"),
+                "staging cannot escape the configured root");
+        Files.createSymbolicLink(new File(protectedRoot, "redirect").toPath(), outside.toPath());
+        pathBlocked = false;
+        try { protectedLocal.tempFile("redirect/keep.jpg"); } catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked, "symbolic-link ancestor cannot redirect a download");
+        pathBlocked = false;
+        try { protectedLocal.scan(); } catch (IOException e) { pathBlocked = true; }
+        check(pathBlocked, "unsafe local scan aborts instead of returning a partial inventory");
+        pathBlocked = false;
+        try { Sync.plan(Collections.emptyMap(), Collections.singletonMap("../outside/keep.jpg",
+                new Sync.Entry("fake", 8, 1, "id", null)), Collections.emptyMap(), Collections.emptyMap()); }
+        catch (IllegalArgumentException e) { pathBlocked = true; }
+        check(pathBlocked, "unsafe remote inventory aborts before planning");
+        // Regression: a real FoneSync folder ending in a space must round-trip
+        // verbatim on Android/Linux. Do not silently trim or rename it.
+        if (File.separatorChar != '\\') {
+            FakeDrive spaceDrive = new FakeDrive();
+            Device sender = new Device(base, "space-sender", spaceDrive);
+            Device receiver = new Device(base, "space-receiver", spaceDrive);
+            String unusual = "Download/Brazil, Sao Paulo - Parque Ibirapeura park /photo.jpg ";
+            String ordinary = "Download/Brazil, Sao Paulo - Parque Ibirapeura park/photo.jpg";
+            String dotted = "Download/another.folder./notes.txt";
+            sender.write(unusual, "trailing space");
+            sender.write(ordinary, "distinct regular name");
+            sender.write(dotted, "trailing dot");
+            sender.sync(); receiver.sync(); sender.sync();
+            check(receiver.files().equals(sender.files()) && receiver.files().size() == 3,
+                    "trailing spaces and dots survive two-device sync without renaming or collisions");
+            check("trailing space".equals(new String(Files.readAllBytes(new File(receiver.root, unusual).toPath())))
+                    && "distinct regular name".equals(new String(Files.readAllBytes(new File(receiver.root, ordinary).toPath()))),
+                    "names with and without trailing spaces are different files");
+            check(receiver.st.all().containsKey(unusual) && receiver.sync().isEmpty(),
+                    "exact filename preserved in sync history, next run unchanged");
+        }
         FakeDrive drive = new FakeDrive();
         Device pc = new Device(base, "pc", drive), phone = new Device(base, "phone", drive);
 
@@ -146,7 +218,7 @@ public class SyncSimulation {
 
         pc.write("c.jpg", "pc edit"); phone.write("c.jpg", "phone edit");
         pc.sync(); phone.sync(); pc.sync();
-        check(phone.files().contains("c (conflict phone 20261127-1100).jpg") && pc.files().equals(phone.files()), "edit on both keeps both copies");
+        check(phone.files().stream().anyMatch(p -> p.startsWith("c (conflict phone 20261127-1100-") && p.endsWith(".jpg")) && pc.files().equals(phone.files()), "edit on both keeps both copies");
 
         u = drive.uploads; dl = drive.downloads;
         new File(phone.root, "Album").mkdirs();
@@ -191,12 +263,102 @@ public class SyncSimulation {
         phone.sync();
         check(remoteBefore.equals(drive.files.keySet()), "normal sync resumes after transient scan failure");
 
+        FakeDrive replacementDrive = new FakeDrive();
+        Device writer = new Device(base, "writer", replacementDrive);
+        Device reader = new Device(base, "reader", replacementDrive);
+        writer.write("a.jpg", "original");
+        writer.sync(); reader.sync();
+        Map<String, String> beforeReplacement = reader.st.all();
+        writer.write("a.jpg", "new version");
+        writer.sync();
+        File original = new File(reader.root, "a.jpg");
+        replacementDrive.interruptDownload = true;
+        Map<String, Integer> interrupted = reader.sync();
+        check(interrupted.getOrDefault("errors", 0) == 1
+                && new String(Files.readAllBytes(original.toPath())).equals("original")
+                && reader.st.all().equals(beforeReplacement)
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "interrupted download preserves original, history and cleans staging file");
+        replacementDrive.interruptDownload = false;
+        replacementDrive.corruptDownload = true;
+        Map<String, Integer> corrupted = reader.sync();
+        check(corrupted.getOrDefault("errors", 0) == 1
+                && new String(Files.readAllBytes(original.toPath())).equals("original")
+                && reader.st.all().equals(beforeReplacement)
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "same-size corrupt download preserves original and history");
+        replacementDrive.corruptDownload = false;
+        reader.sync();
+        check(new String(Files.readAllBytes(original.toPath())).equals("new version")
+                && reader.st.all().equals(writer.st.all())
+                && reader.files().equals(Collections.singleton("a.jpg")),
+                "successful retry atomically replaces original");
+        LocalFolder staged = new LocalFolder(reader.root, reader.trash, reader.st, null);
+        staged.scan();
+        long oldTime = original.lastModified();
+        Files.write(original.toPath(), "new versioN".getBytes());
+        original.setLastModified(oldTime);
+        boolean stale = false;
+        try { staged.trash("a.jpg"); } catch (IOException e) { stale = true; }
+        check(stale && original.isFile()
+                && new String(Files.readAllBytes(original.toPath())).equals("new versioN"),
+                "same-size local edit after scan is not deleted");
+        staged.scan();
+        File transfer = staged.tempFile("a.jpg");
+        Files.write(transfer.toPath(), "replacement".getBytes());
+        String[] transferHash = LocalFolder.hash(transfer);
+        Files.write(original.toPath(), "local edit!".getBytes());
+        stale = false;
+        try { staged.finishDownload(transfer, "a.jpg", new Sync.Entry(transferHash[0], transfer.length(), 1, null, transferHash[1])); }
+        catch (IOException e) { stale = true; }
+        check(stale && new String(Files.readAllBytes(original.toPath())).equals("local edit!"),
+                "local edit during download is not overwritten");
+        transfer.delete();
+        File first = staged.tempFile("a.jpg"), second = staged.tempFile("a.jpg");
+        check(!first.equals(second) && first.getParentFile().equals(original.getParentFile())
+                && LocalFolder.skipped(first.getName()) && LocalFolder.skipped(second.getName()),
+                "concurrent staging paths are distinct, hidden and beside destination");
+        first.delete(); second.delete();
+
         for (int i = 0; i < 40; i++) pc.write("bulk/" + i + ".jpg", "x" + i);
         pc.sync(); phone.sync();
         for (int i = 0; i < 40; i++) new File(phone.root, "bulk/" + i + ".jpg").delete();
         boolean blocked = false;
         try { phone.sync(); } catch (Sync.MassDeleteException e) { blocked = true; }
         check(blocked && drive.files.size() >= 40, "mass delete is blocked");
+
+        List<Sync.Action> deletes = new ArrayList<>();
+        Map<String, Sync.Entry> victims = new HashMap<>();
+        for (int i = 0; i < 21; i++) {
+            String p = "folder/" + i;
+            deletes.add(new Sync.Action("delete_remote", p, null, "deleted locally"));
+            victims.put(p, new Sync.Entry("hash" + i, 5, 1, p, "md5" + i));
+        }
+        blocked = false;
+        try { Sync.checkSafety(deletes, 100000, 20, .25); } catch (Sync.MassDeleteException e) { blocked = true; }
+        check(blocked, "absolute limit protects large libraries even below percentage limit");
+        blocked = false;
+        try { Sync.checkSafety(deletes.subList(0, 2), 3, 20, .25); } catch (Sync.MassDeleteException e) { blocked = true; }
+        check(blocked, "relative limit protects small libraries");
+        Sync.checkSafety(deletes.subList(0, 1), 1, 20, .25);
+        Sync.checkSafety(deletes.subList(0, 20), 1000, 20, .25);
+        String approved = Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas");
+        Collections.reverse(deletes);
+        check(approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas"))
+                && !approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nasfiles"))
+                && !approved.equals(Sync.deletionToken(deletes.subList(0, 20), Collections.emptyMap(), victims, "nas")),
+                "approval is independent of order but bound to target and exact deletion paths");
+        victims.get("folder/0").hash = "edited";
+        check(!approved.equals(Sync.deletionToken(deletes, Collections.emptyMap(), victims, "nas")),
+                "changed deletion victim requires fresh approval");
+        List<Sync.Action> approvedPlan = Sync.plan(new LocalFolder(phone.root, phone.trash, phone.st, null).scan(),
+                drive.listAll(), phone.st.all(), phone.st.md5s());
+        LocalFolder approvedLocal = new LocalFolder(phone.root, phone.trash, phone.st, null);
+        approvedLocal.scan();
+        Map<String, Integer> approvedCounts = Sync.execute(approvedPlan, approvedLocal, drive, phone.st, "phone",
+                "20261130-2200", s -> {});
+        check(approvedCounts.getOrDefault("delete_remote", 0) == 40
+                && !drive.files.containsKey("bulk/0.jpg"), "explicitly approved mass delete still executes");
 
         System.out.println(failures == 0 ? "\nALL PASSED" : "\n" + failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
