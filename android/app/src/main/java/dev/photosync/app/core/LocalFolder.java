@@ -34,6 +34,8 @@ public class LocalFolder implements Sync.Local {
 
     public Set<String> names() { return roots.keySet(); }
 
+    public Map<String, Sync.Entry> localEntries() { return Collections.unmodifiableMap(entries); }
+
     public static boolean skipped(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.startsWith(".") || n.endsWith(TEMP_SUFFIX) || n.endsWith(".tmp")

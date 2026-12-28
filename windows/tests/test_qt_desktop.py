@@ -129,6 +129,15 @@ class DesktopTest(unittest.TestCase):
                 self.assertIn("1 / 1",count.text())
                 self.assertIn("200 B",detail.text())
                 self.assertEqual(bar.value(),100)
+                cli.atomic_json(os.path.join(cli.APP_DIR,"sync-health.json"),
+                                {"time":1234567,"targets":{"nas":{"label":"NAS","status":"complete","success":1234567}},
+                                 "issues":["PhotoSync · DCIM/damaged.jpg · Unreadable or unsupported media"],
+                                 "libraries":["PhotoSync"],"total":3,"pending":1,"message":"Review media"})
+                window.refresh_status()
+                self.assertIn("1 pending",window.health_summary.text())
+                window.show_health()
+                self.assertIn("damaged.jpg",window.log_view.toPlainText())
+                self.assertIn("Last success",window.log_view.toPlainText())
 
             finally:
                 window.close()

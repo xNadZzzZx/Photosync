@@ -55,6 +55,17 @@ Pause background sync, then choose **Sync & activity → Verify everything**. Th
 
 The check also tries to decode supported local images and the first video stream of local videos. Unsupported formats can cause a warning even for healthy files. Audio, visual quality, and files available only on the NAS are not decoded. Review findings before resuming sync. Large libraries may take hours.
 
+### Automatic media checks and sync alerts
+
+After transfers, each app checks local photos and videos in batches. Files may already have reached other devices before a warning appears. Previews skip these checks. A warning means the app could not read or decode the file. Keep the original and try another viewer before deciding whether to restore a copy. The checks never repair or delete files.
+
+- On Windows, open **Sync & activity → Health report** for each destination's last successful sync, pending checks and files to review. Windows decodes images and the first video stream. Each library gets up to 80 checks per pass, with a 30-second budget measured between files. One long video can take longer.
+- On Android, open sync settings and the log for details. Android checks scaled images and samples video frames near the beginning, middle and end. Each library gets up to 50 checks per pass with a 15-second budget between files. Automatic storage cleanup waits for a current passing check before removing a local photo or video.
+
+New content enters the queue automatically. Passing results are due for another check after 30 days and warnings after one day. Allow system notifications for background alerts. Unchanged warnings are limited to once per day. Alerts omit filenames.
+
+These checks can miss damage, especially between sampled frames. They do not test audio, online-only files or the separate Synology to Proton Drive sync. Use **Verify everything** on Windows to compare files with Synology.
+
 ### Merging Samsung and OneDrive libraries
 
 Migration mode is off by default. It affects both PhotoSync and FoneSync on the device where you enable it. It cannot change other devices or a separate Synology-to-Proton task.

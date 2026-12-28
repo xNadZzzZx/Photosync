@@ -101,6 +101,13 @@ public class SyncSimulation {
     }
 
     public static void main(String[] args) throws Exception {
+        long day = 86400000L, now = 100 * day;
+        check(MediaCheckPolicy.due(0, now), "New media needs checking");
+        check(!MediaCheckPolicy.due(now - 29 * day, now), "Recent media check is current");
+        check(MediaCheckPolicy.due(now - 30 * day, now), "Expired approval must wait for recheck");
+        check(MediaCheckPolicy.due(-(now - day), now), "Retry unreadable media daily");
+        check(!MediaCheckPolicy.due(-now, now), "Avoid immediately repeating failed checks");
+        check(MediaCheckPolicy.due(now + day, now), "Recheck after clock rollback");
         File base = Files.createTempDirectory("ps").toFile();
         FakeDrive imported = new FakeDrive();
         Device samsung = new Device(base, "samsung", imported);

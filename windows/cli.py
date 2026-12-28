@@ -58,6 +58,7 @@ from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
 from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
 from photosync import secret  # noqa: E402
+from photosync import health
 from photosync.version import VERSION  # noqa: E402
 
 DEFAULT_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
@@ -418,6 +419,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
         dbf = None                                          # FoneSync: its own folder and its own database
         blocked = []
         selected = targets(cfg, db)
+        libraries = {}
+        notice = ""
         progress = None if dry_run else Progress(selected, lambda data: atomic_json(os.path.join(APP_DIR, PROGRESS_FILE), data))
         interrupted = True
         try:
@@ -438,6 +441,7 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                     migration = cfg.get("migration_mode", False)
                     local.migration_mode = migration
                     L, S = local.scan(), ts.all()
+                    libraries["FoneSync" if files else "PhotoSync"] = local
                     if isinstance(remote, Nas):
                         remote.migration_mode = migration
                     if progress:
@@ -493,9 +497,25 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                 raise
             finally:
                 if progress:
+                    if not interrupted:
+                        progress.data["checking_media"] = True
+                        progress.publish(True)
+                        try:
+                            report, notice = health.update(APP_DIR, progress.data, libraries, atomic_json)
+                            if report["message"]:
+                                log.warning(report["message"])
+                        except Exception as exc:
+                            log.warning("Health check incomplete: %s", exc)
+                            notice = "Health check incomplete. Check the activity log."
+                            progress.data["health_error"] = True
+                        finally:
+                            progress.data["checking_media"] = False
                     progress.finish(interrupted)
         if blocked:
-            raise MassDeleteError(" / ".join(blocked))
+            error = MassDeleteError(" / ".join(blocked))
+            error.notice = notice
+            raise error
+        return notice
 
 
 def cmd_sync(args):
@@ -516,13 +536,23 @@ def cmd_run(args):
     try:
         while not os.path.exists(STOP_FILE):
             cfg = load_config()
+            stop = False
             try:
-                sync_once(cfg)
+                notice = sync_once(cfg)
             except MassDeleteError as e:
                 log.warning(str(e) + " Background sync paused until you run it by hand.")
-                return
+                notice = getattr(e, "notice", "Synchronization paused.")
+                stop = True
             except Exception as e:
                 log.warning(f"Sync failed, will retry: {e}")
+                notice = "Synchronization failed. Check the activity log."
+            if notice and sys.platform == "win32":
+                try:
+                    health.desktop_alert(notice)
+                except Exception as exc:
+                    log.warning("Could not display notification: %s", exc)
+            if stop:
+                return
             deadline = time.monotonic() + max(1, cfg["interval_minutes"]) * 60
             while time.monotonic() < deadline and not os.path.exists(STOP_FILE):
                 time.sleep(1)

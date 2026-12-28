@@ -31,6 +31,9 @@ public class SyncWorker extends Worker {
             WATCH = "photosync-watch", KEY_DRY = "dry_run";
     static final String CHANNEL = "sync";
     private static final ReentrantLock LOCK = new ReentrantLock();
+    private final MediaHealth media = new MediaHealth();
+    private final Set<String> failures = new TreeSet<>();
+    private LocalFolder photoInventory, documentInventory;
 
     public SyncWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
 
@@ -124,12 +127,16 @@ public class SyncWorker extends Worker {
     @NonNull @Override public Result doWork() {
         Context c = getApplicationContext();
         if (!LOCK.tryLock()) return Result.success();   // a sync is already running
+        boolean dry = getInputData().getBoolean(KEY_DRY, false);
         try {
             if (!Environment.isExternalStorageManager()) {
                 status(c, "Needs \"All files access\" - open Sync settings");
+                if (!dry) {
+                    failures.add("File access");
+                    healthAlert(c);
+                }
                 return Result.success();
             }
-            boolean dry = getInputData().getBoolean(KEY_DRY, false);
             migration = prefs(c).getBoolean("migration_mode", false);
             try { setForegroundAsync(foregroundInfo(c)).get(); } catch (Exception ignored) { /* runs anyway */ }
             status(c, "Syncing...");
@@ -142,6 +149,7 @@ public class SyncWorker extends Worker {
                 if (!r.getValue().isDirectory()) {
                     // e.g. SD card taken out: skip it, so its photos are left alone everywhere (never "deleted")
                     log(c, "Skipping " + r.getKey() + ": folder not found (" + r.getValue() + ")");
+                    failures.add("Missing photo folder");
                     it.remove();
                 }
             }
@@ -158,7 +166,8 @@ public class SyncWorker extends Worker {
                 tried++;
                 results.add(syncTarget(c, "nas", Prefs.nasName(c), roots, dry));
             }
-            if (!dry && !migration && anyTarget && okRemotes.size() == tried) {
+            if (!dry && anyTarget) media.check(c, photoInventory, false);
+            if (!dry && !migration && anyTarget && failures.isEmpty() && okRemotes.size() == tried) {
                 String sp = space(c, roots);              // online-only photos: free up space / bring back
                 if (!sp.isEmpty()) results.add(sp);
             }
@@ -169,16 +178,26 @@ public class SyncWorker extends Worker {
                 LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
                 for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, File> r = it.next();
-                    if (!r.getValue().isDirectory()) { log(c, "FoneSync: skipping " + r.getKey() + " (folder not found)"); it.remove(); }
+                    if (!r.getValue().isDirectory()) {
+                        log(c, "FoneSync: skipping " + r.getKey() + " (folder not found)");
+                        failures.add("Missing FoneSync folder");
+                        it.remove();
+                    }
                 }
                 if (!fr.isEmpty()) {
                     anyTarget = true;
                     if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
                     if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
+                    if (!dry) media.check(c, documentInventory, true);
                     if (!migration) purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
                 }
             }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
+            if (!dry && (anyTarget || !failures.isEmpty())) {
+                results.add(media.summary());
+                prefs(c).edit().putString("media_details", media.details()).apply();
+                healthAlert(c);
+            }
             status(c, anyTarget ? (migration ? "Migration · " : "") + (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
                     : "Nothing to sync with - turn on Google Drive or the NAS");
             return Result.success();
@@ -208,6 +227,8 @@ public class SyncWorker extends Worker {
                 remote = new DriveClient(Auth.background(c), files ? Prefs.filesDriveFolder(c) : Prefs.driveFolder(c));
             }
             Map<String, Sync.Entry> L = local.scan();
+            if (files) documentInventory = real;
+            else photoInventory = real;
             if (nas != null) {                          // only files we have or had need a fingerprint first
                 Set<String> known = new HashSet<>(L.keySet());
                 known.addAll(state.all().keySet());
@@ -271,16 +292,21 @@ public class SyncWorker extends Worker {
                 try { nas.saveIndex(); } catch (Exception e) { log(c, label + ": couldn't save the shared file list (" + e.getMessage() + ")"); }
             }
             if (online > 0) counts.put("online", online);
-            if (!counts.containsKey("errors")) okRemotes.put(name, remote);
+            if (!counts.containsKey("errors")) {
+                okRemotes.put(name, remote);
+                prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
+            } else failures.add(name);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
                     + ": " + describe(counts, label);
         } catch (Sync.MassDeleteException e) {
             log(c, label + ": " + e.getMessage());
-            notifyUser(c, "PhotoSync paused (" + label + ")", e.getMessage());
+            failures.add(name);
             return label + ": paused - " + e.getMessage();
         } catch (NasClient.NeedOtpException e) {
+            failures.add(name);
             return label + ": needs a 2-step code - open Sync settings and tap Connect";
         } catch (Exception e) {
+            failures.add(name);
             log(c, label + " sync failed: " + e.getMessage());
             retrySoon(c);
             return label + ": failed, will retry (" + e.getMessage() + ")";
@@ -455,7 +481,7 @@ public class SyncWorker extends Worker {
                 boolean everywhere = true;
                 for (Map.Entry<String, Sync.Remote> t : okRemotes.entrySet())
                     if (!e.getValue().hash.equals(synced.get(t.getKey()).get(p)) || t.getValue().entry(p) == null) everywhere = false;
-                if (everywhere) todo.add(p);
+                if (everywhere && media.canOffload(p, e.getValue())) todo.add(p);
             }
             for (int i = 0; i < todo.size(); i++) {
                 String p = todo.get(i);
@@ -489,6 +515,7 @@ public class SyncWorker extends Worker {
             progress(c, "", 0, 0);
             if (!changed.isEmpty()) scanMedia(c, changed);
         }
+        if (failed > 0) failures.add("Storage");
         if (freed + back + failed == 0) return "";
         List<String> parts = new ArrayList<>();
         if (freed > 0) parts.add(freed + " made online-only (" + size(c, freedBytes) + " freed)");
@@ -559,12 +586,44 @@ public class SyncWorker extends Worker {
         return new ForegroundInfo(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     }
 
-    private static void notifyUser(Context c, String title, String text) {
-        ensureChannel(c);
-        Notification n = new Notification.Builder(c, CHANNEL)
+    private void healthAlert(Context c) {
+        try {
+            postHealthAlert(c);
+        } catch (RuntimeException ignored) {
+            log(c, "Unable to display sync notification");
+        }
+    }
+
+    private void postHealthAlert(Context c) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        SharedPreferences p = prefs(c);
+        boolean warning = !failures.isEmpty() || media.problems > 0 || media.incomplete;
+        p.edit().putBoolean("health_warning", warning).apply();
+        if (!warning) {
+            p.edit().remove("health_alert").apply();
+            nm.cancel(2);
+            return;
+        }
+        String key = failures.toString() + "/" + media.problems + "/" + media.incomplete;
+        long now = System.currentTimeMillis();
+        long elapsed = now - p.getLong("health_alert_at", 0);
+        if (key.equals(p.getString("health_alert", "")) && elapsed >= 0 && elapsed < 86400000L) return;
+        String text = (failures.isEmpty() ? "" : "Sync needs attention. ") +
+                (media.problems > 0 ? media.problems + " media files need review. " : "") +
+                (media.incomplete ? "Media check incomplete. " : "") + "Open sync settings for details.";
+        nm.createNotificationChannel(new NotificationChannel("sync_health", "Sync and media alerts",
+                NotificationManager.IMPORTANCE_DEFAULT));
+        android.app.PendingIntent open = android.app.PendingIntent.getActivity(c, 2,
+                new android.content.Intent(c, SyncSettingsActivity.class), android.app.PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(c, "sync_health")
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle(title).setContentText(text)
+                .setContentTitle("PhotoSync").setContentText(text).setContentIntent(open).setAutoCancel(true)
                 .setStyle(new Notification.BigTextStyle().bigText(text)).build();
-        try { c.getSystemService(NotificationManager.class).notify(2, n); } catch (SecurityException ignored) {}
+        try {
+            if (nm.areNotificationsEnabled()) {
+                nm.notify(2, n);
+                p.edit().putString("health_alert", key).putLong("health_alert_at", now).apply();
+            }
+        } catch (SecurityException ignored) {}
     }
 }

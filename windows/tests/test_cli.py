@@ -46,6 +46,12 @@ class CliTest(unittest.TestCase):
             self.assertEqual(progress["targets"]["nas"]["status"], "complete")
             self.assertEqual(progress["targets"]["nas"]["completed"], 1)
             self.assertEqual(progress["targets"]["nas"]["uploaded"], len(b"photo a"))
+            health_path = os.path.join(cli.APP_DIR, "sync-health.json")
+            with open(health_path, encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual(len(report["issues"]), 1)  # intentionally invalid JPEG
+            self.assertTrue(report["targets"]["nas"]["success"])
+            self.assertIsNone(report["targets"]["google"]["success"])
             F.FILES["/photo/PhotoSync/DCIM/Camera/b.jpg"] = {"data": b"from phone", "mtime": 1700000000}
             cli.sync_once(cfg)
             with open(os.path.join(pc, "DCIM", "Camera", "b.jpg"), "rb") as f:
@@ -58,7 +64,11 @@ class CliTest(unittest.TestCase):
             self.assertEqual(nas["planned"], 1)
             self.assertEqual(nas["completed"], 1)
             self.assertEqual(nas["downloaded"], len(b"from phone"))
+            with open(health_path, encoding="utf-8") as f:
+                before_preview = f.read()
             cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None)
+            with open(health_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), before_preview)
             with open(progress_path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f), progress)
             with open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8") as log_file:

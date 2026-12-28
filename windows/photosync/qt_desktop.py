@@ -13,6 +13,7 @@ from .desktop_settings import suggested_data_dir,validate_form,validate_storage,
 from .progress import FILE as PROGRESS_FILE, summarize
 from .file_browser_model import size_label
 from .verify import duplicate_report, verify_library
+from . import health
 
 ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
@@ -182,6 +183,7 @@ class Window(QMainWindow):
         checks=QHBoxLayout()
         checks.addWidget(verify)
         checks.addWidget(review)
+        checks.addWidget(button("Health report",self.show_health))
         checks.addStretch()
         cl.addLayout(checks)
         self.autostart=QCheckBox("Start PhotoSync at Windows sign-in")
@@ -219,6 +221,9 @@ class Window(QMainWindow):
         self.progress_detail=title("Progress is available after the next sync.","Muted")
         self.progress_detail.setWordWrap(True)
         pl.addWidget(self.progress_detail)
+        self.health_summary=title("Media checks start after sync.","Muted")
+        self.health_summary.setWordWrap(True)
+        pl.addWidget(self.health_summary)
         l.addWidget(progress_card)
         log_card,log=self.card("Recent activity")
         self.log_view=QPlainTextEdit()
@@ -250,6 +255,9 @@ class Window(QMainWindow):
             self.side_status.setText(text)
             self.bg.setText(text+(" · Migration mode on" if self.cfg.get("migration_mode") else ""))
             self.refresh_progress()
+            report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+            if report:
+                self.health_summary.setText(self.health_text(report))
         except Exception:
             self.side_status.setText("Background status unavailable")
             self.side_progress.hide()
@@ -312,7 +320,12 @@ class Window(QMainWindow):
             detail.setText("\n".join(lines))
         key=snap.get("current_target")
         current=snap.get("targets",{}).get(key)
-        if active and current:
+        if active and snap.get("checking_media"):
+            self.progress_detail.setText("Transfers finished · Checking local media")
+            self.side_status.setText("Checking local media")
+            self.side_progress.setRange(0,0)
+            self.side_progress.show()
+        elif active and current:
             stage={"scanning":"Scanning PC files","listing":"Checking remote library","syncing":"Synchronizing","complete":"Finishing target"}.get(current["status"],current["status"])
             text=current["label"]+" · "+stage
             if current.get("operation") and current.get("current"):
@@ -331,6 +344,9 @@ class Window(QMainWindow):
             finished=snap.get("finished_at")
             stamp=datetime.fromtimestamp(finished).strftime("%Y-%m-%d %H:%M") if finished else ""
             outcome={"complete":"Last pass completed","incomplete":"Last pass had errors or was blocked","running":"Last pass interrupted"}.get(snap.get("status"),"Last pass")
+            if snap.get("health_error"):
+                outcome+=" · Health check incomplete"
+                self.health_summary.setText("Health report could not be updated. See activity log.")
             self.progress_detail.setText(outcome+(" · "+stamp if stamp else "")+" · File sizes count after each completed transfer; not network traffic. Operations are counted per target.")
             if snap.get("status")!="complete":
                 self.side_status.setText(outcome)
@@ -369,6 +385,30 @@ class Window(QMainWindow):
         if not self.cli.targets(c,None):
             raise ValueError("Enable at least one sync target.")
         return c
+
+    @staticmethod
+    def health_text(report):
+        if not report.get("libraries"):
+            return "Media check unavailable · review the activity log"
+        checked=report["total"]-report["pending"]
+        return (f"Local media · {checked:,} of {report['total']:,} checked · "
+                f"{report['pending']:,} pending · {len(report['issues']):,} need review")
+
+    def show_health(self):
+        report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+        if not report:
+            self.status.setText("No health report yet. Run a sync first.")
+            return
+        def stamp(t):
+            return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "No successful pass recorded"
+        lines=["SYNC HEALTH · "+stamp(report["time"])]
+        for row in report["targets"].values():
+            lines.append(f"{row['label']} · {row['status']} · Last success · {stamp(row['success'])}")
+        lines.extend(["", self.health_text(report), "Checked libraries · "+", ".join(report["libraries"]),
+                      "Unsupported formats can also fail. Keep originals until you review these files.", ""])
+        lines.extend(report["issues"])
+        self.log_view.setPlainText("\n".join(lines))
+        self.status.setText(report["message"] or "Health report ready")
 
     def review_duplicates(self):
         def task():
@@ -440,6 +480,10 @@ class Window(QMainWindow):
             if preview:
                 self.log_view.appendPlainText("\nPREVIEW\n"+("\n".join(lines) if lines else "No preview results. Check the activity log for errors."))
             self.status.setText("Preview complete · review activity" if preview else "Sync pass complete · check activity for errors")
+            if not preview:
+                report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+                if report.get("message"):
+                    self.show_health()
             self.gallery.refresh()
             self.files.refresh()
         self.work("Preparing preview…" if preview else "Synchronizing…",task,done)
