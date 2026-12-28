@@ -78,6 +78,14 @@ public class SyncSimulation {
             return out;
         }
         Map<String, Integer> sync() throws Exception { return sync(root); }
+        void migrate() throws Exception {
+            LocalFolder lf = new LocalFolder(root, trash, st, null);
+            lf.migrationMode = true;
+            List<Sync.Action> actions = Sync.migrationPlan(lf.scan(), d.listAll());
+            for (Sync.Action a : actions)
+                if (a.kind.startsWith("delete") || a.kind.startsWith("move")) throw new AssertionError(a);
+            Sync.execute(actions, lf, d, st, name, "import", s -> {});
+        }
         Map<String, Integer> sync(File source) throws Exception {
             LocalFolder lf = new LocalFolder(source, trash, st, null);
             List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
@@ -94,6 +102,20 @@ public class SyncSimulation {
 
     public static void main(String[] args) throws Exception {
         File base = Files.createTempDirectory("ps").toFile();
+        FakeDrive imported = new FakeDrive();
+        Device samsung = new Device(base, "samsung", imported);
+        samsung.write("DCIM/a.jpg", "first");
+        samsung.write("Pictures/b.jpg", "second");
+        samsung.write("Pictures/c.jpg", "third");
+        samsung.sync();
+        Files.delete(new File(samsung.root, "DCIM/a.jpg").toPath());
+        imported.trash("Pictures/b.jpg");
+        samsung.write("Pictures/c.jpg", "changed");
+        samsung.write("Pictures/c (conflict import 1).jpg", "keep");
+        samsung.migrate();
+        check(samsung.files().equals(imported.files.keySet()) && imported.files.size() == 5
+                && new String(imported.files.get("Pictures/c (conflict import 2).jpg")).equals("changed")
+                && samsung.sync().isEmpty(), "migration restores missing files, preserves conflicts and resumes normally");
         FakeDrive drive = new FakeDrive();
         Device pc = new Device(base, "pc", drive), phone = new Device(base, "phone", drive);
 

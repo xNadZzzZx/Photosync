@@ -22,6 +22,7 @@ public class LocalFolder implements Sync.Local {
     private final Sync.StateStore state;
     private final Changed onChanged;   // lets Android tell the Gallery about changes
     private final Map<String, Sync.Entry> entries = new HashMap<>();
+    public boolean migrationMode;
 
     public LocalFolder(Map<String, File> roots, File trashRoot, Sync.StateStore state, Changed onChanged) {
         this.roots = new LinkedHashMap<>(roots); this.trashRoot = trashRoot; this.state = state; this.onChanged = onChanged;
@@ -78,7 +79,7 @@ public class LocalFolder implements Sync.Local {
             if (before.isDirectory()) { walk(f, rel + "/"); continue; }
             if (!before.isRegularFile()) throw new IOException("Incomplete local scan: not a regular file: " + f);
             long size = before.size(), mt = before.lastModifiedTime().toMillis();
-            String[] h = state.cachedHash(rel, size, mt);
+            String[] h = migrationMode ? null : state.cachedHash(rel, size, mt);
             if (h == null) {
                 h = hash(f);
                 BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
@@ -130,8 +131,12 @@ public class LocalFolder implements Sync.Local {
         }
         if (remote.mtimeMs > 0) tmp.setLastModified(remote.mtimeMs);
         File dest = file(path);
-        if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + dest);
-        if (!tmp.renameTo(dest)) throw new IOException("Cannot write " + dest);
+        if (migrationMode) {
+            java.nio.file.Files.move(tmp.toPath(), dest.toPath());
+        } else {
+            if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + dest);
+            if (!tmp.renameTo(dest)) throw new IOException("Cannot write " + dest);
+        }
         state.cacheHash(path, dest.length(), dest.lastModified(), h[0], h[1]);
         Sync.Entry e = new Sync.Entry(h[0], dest.length(), dest.lastModified(), null, h[1]);
         entries.put(path, e);
@@ -142,7 +147,8 @@ public class LocalFolder implements Sync.Local {
     @Override public void move(String src, String dst) throws IOException {
         File s = file(src), d = file(dst);
         mkdirs(d.getParentFile());
-        if (!moveFile(s, d)) throw new IOException("Cannot move " + src + " to " + dst);
+        if (migrationMode) java.nio.file.Files.move(s.toPath(), d.toPath());
+        else if (!moveFile(s, d)) throw new IOException("Cannot move " + src + " to " + dst);
         Sync.Entry e = entries.remove(src);
         state.cacheHash(dst, d.length(), d.lastModified(), e.hash, e.md5);
         entries.put(dst, new Sync.Entry(e.hash, d.length(), d.lastModified(), null, e.md5));

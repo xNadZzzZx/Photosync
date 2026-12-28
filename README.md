@@ -55,6 +55,16 @@ Pause background sync, then choose **Sync & activity → Verify everything**. Th
 
 The check also tries to decode supported local images and the first video stream of local videos. Unsupported formats can cause a warning even for healthy files. Audio, visual quality, and files available only on the NAS are not decoded. Review findings before resuming sync. Large libraries may take hours.
 
+### Merging Samsung and OneDrive libraries
+
+Migration mode is off by default. It affects both PhotoSync and FoneSync on the device where you enable it. It cannot change other devices or a separate Synology-to-Proton task.
+
+1. Pause automatic sync on the devices you are importing. Keep the originals and download any OneDrive files that exist only in the cloud. Confirm all devices use the same NAS folders. Allow space for full downloads.
+2. On Windows open **Settings → Folders → Migration** and save. On Android open **Sync and settings → Migration**. Enable **Merge PhotoSync and FoneSync without syncing deletions** before the next pass.
+3. Preview and sync one device at a time. Missing files are copied back in either direction, including files an earlier sync marked deleted. The apps recheck local and Synology fingerprints. Different files at the same path are kept under separate names. Android skips automatic storage cleanup during migration.
+4. On Windows pause background sync and open **Sync & activity → Review duplicates**. This read-only report compares nonempty files across the PC and enabled NAS libraries. It streams same-size candidates to calculate SHA-256, which can use considerable bandwidth. Identical mirrored paths count once. Hidden files, links and trash are skipped. Android's **Clean up → Exact copies** reviews local gallery files.
+5. After every device has imported, run another pass and review conflicts and errors. Disable migration mode on each device before intentional deletions. Preview again before resuming normal two-way sync. A deletion can propagate to other devices once normal sync resumes.
+
 ## FoneSync: any folders, any files
 
 Besides photos, PhotoSync can keep **whole folders of any files** (Download, Documents, ESign, …) the same on the phone, the NAS and the PC, checked by fingerprint (SHA-256 / MD5) exactly like the photos, two-way, with the same safety nets (Recycle bins, shared file list, deleted-file notes, mass-delete pause).

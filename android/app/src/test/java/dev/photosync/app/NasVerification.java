@@ -48,6 +48,15 @@ public final class NasVerification {
             Files.writeString(file.toPath(), "edit");
             if (LocalFolder.matchesOriginal(file, entry)) throw new AssertionError("Stale cache accepted");
             reject(() -> nas.verifyBeforeOffload(file, entry, entry));
+            nas.migrationMode = true;
+            try {
+                nas.upload(file, "photo.jpg", file.lastModified());
+                throw new AssertionError("Migration overwrote an existing NAS file");
+            } catch (NasClient.NasException expected) {
+                nas.download(entry, tmp);
+                if (!LocalFolder.matchesOriginal(tmp, entry)) throw new AssertionError("Original changed");
+            }
+            nas.migrationMode = false;
             nas.upload(file, "photo.jpg", file.lastModified());
             Files.writeString(file.toPath(), "good");
             reject(() -> nas.verifyBeforeOffload(file, entry, entry));

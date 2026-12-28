@@ -220,6 +220,37 @@ class NasTests(unittest.TestCase):
         self.assertEqual(F.CFG["md5_tasks"], 5)
         self.assertEqual(self.files("phone"), {f"DCIM/{i}.jpg" for i in range(5)})
 
+    def test_migration_racing_upload_preserves_other_device(self):
+        self.write("pc", "pic.jpg", b"from PC")
+        root, _ = self.dev("pc")
+        nas = self.nas(lan_url=f"http://127.0.0.1:{self.port}", quickconnect_id=None)
+        nas.migration_mode = True
+        try:
+            nas.list_all()
+            path = "/photo/PhotoSync/pic.jpg"
+            F.FILES[path] = {"data": b"from phone", "mtime": 1700000000}
+            with self.assertRaises(N.NasError):
+                nas.upload(os.path.join(root, "pic.jpg"), "pic.jpg", 1700000000)
+            self.assertEqual(F.FILES[path]["data"], b"from phone")
+        finally:
+            nas.logout()
+
+    def test_review_renamed_copy_without_writing_index(self):
+        from photosync.verify import duplicate_report
+        self.write("pc", "DCIM/camera.jpg", b"identical")
+        self.sync("pc")
+        self.write("tablet", "OneDrive/renamed.jpg", b"identical")
+        root, _ = self.dev("tablet")
+        before = {p: dict(v) for p, v in F.FILES.items()}
+        nas = self.nas()
+        try:
+            report = "\n".join(duplicate_report([("PhotoSync", root, nas)]))
+        finally:
+            nas.logout()
+        self.assertIn("NAS · PhotoSync/DCIM/camera.jpg", report)
+        self.assertIn("PC · PhotoSync/OneDrive/renamed.jpg", report)
+        self.assertEqual(before, F.FILES)
+
     def test_same_size_corrupt_upload_not_recorded(self):
         self.write("pc", "pic.jpg", b"good")
         _, db = self.dev("pc")

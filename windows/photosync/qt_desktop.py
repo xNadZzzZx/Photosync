@@ -12,7 +12,7 @@ from .qt_files import FileBrowser
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
 from .progress import FILE as PROGRESS_FILE, summarize
 from .file_browser_model import size_label
-from .verify import verify_library
+from .verify import duplicate_report, verify_library
 
 ICONS={"Pictures":"▧","Videos":"▶","Favourites":"♡","Recent":"◷","Albums":"▤","Screenshots":"▣",
        "FoneSync":"▱","Sync & activity":"↻","Settings":"⚙"}
@@ -176,7 +176,14 @@ class Window(QMainWindow):
         verify=button("Verify everything",self.verify_everything)
         verify.setToolTip("Compare local files with Synology and decode local photos and videos. No files are changed.")
         self.actions.append(verify)
-        cl.addWidget(verify,0,Qt.AlignmentFlag.AlignLeft)
+        review=button("Review duplicates",self.review_duplicates)
+        review.setToolTip("Read same-size candidates across your PC and Synology. This may transfer a lot of data. No files are deleted.")
+        self.actions.append(review)
+        checks=QHBoxLayout()
+        checks.addWidget(verify)
+        checks.addWidget(review)
+        checks.addStretch()
+        cl.addLayout(checks)
         self.autostart=QCheckBox("Start PhotoSync at Windows sign-in")
         self.autostart.setChecked(True)
         try:
@@ -241,7 +248,7 @@ class Window(QMainWindow):
             if os.path.exists(os.path.join(self.cli.APP_DIR,"sync.lock")):
                 text="Synchronization in progress" if not paused else text
             self.side_status.setText(text)
-            self.bg.setText(text)
+            self.bg.setText(text+(" · Migration mode on" if self.cfg.get("migration_mode") else ""))
             self.refresh_progress()
         except Exception:
             self.side_status.setText("Background status unavailable")
@@ -362,6 +369,32 @@ class Window(QMainWindow):
         if not self.cli.targets(c,None):
             raise ValueError("Enable at least one sync target.")
         return c
+
+    def review_duplicates(self):
+        def task():
+            c=self.saved_config()
+            if self.cli.background_pid():
+                raise ValueError("Pause background sync before reviewing duplicates.")
+            libraries=[]
+            with self.cli.Lock() as lock:
+                if lock is None:
+                    raise ValueError("Wait for synchronization to finish.")
+                try:
+                    for _,name,make in self.cli.targets(c,None):
+                        if name=="nas":
+                            libraries.append(("PhotoSync",c["local_folder"],make(None)))
+                        elif name=="nasfiles":
+                            libraries.append(("FoneSync",c["files_local_folder"],make(None)))
+                    if not libraries:
+                        raise ValueError("Enable Synology for PhotoSync or FoneSync first.")
+                    return duplicate_report(libraries,self.verification_progress.emit)
+                finally:
+                    for _,_,nas in libraries:
+                        nas.logout()
+        def done(lines):
+            self.log_view.setPlainText("EXACT COPIES · SHA-256\n"+"\n".join(lines))
+            self.status.setText(lines[0])
+        self.work("Comparing files across folders…",task,done)
 
     def verify_everything(self):
         def task():
@@ -512,6 +545,8 @@ class Window(QMainWindow):
         self.field(local,"local_folder","Local photo copy","dir")
         self.check(local,"files_enabled","Enable FoneSync documents and files")
         self.field(local,"files_local_folder","Local FoneSync copy","dir")
+        migration=self.form_card(fl,"Migration","For this PC only. The next sync copies missing files back and keeps both versions of conflicts. Turn off after all devices finish importing. Other devices and NAS tasks keep their own settings.")
+        self.check(migration,"migration_mode","Merge PhotoSync and FoneSync without syncing deletions")
         data=self.form_card(fl,"Application data","Only settings, database and logs. Choose a dedicated empty folder, or let PhotoSync suggest a subfolder. Existing history stays in place.")
         self.field(data,"data_dir","Settings / database","dir",initial=self.cli.APP_DIR)
         interval=QSpinBox()
@@ -593,6 +628,7 @@ class Window(QMainWindow):
             QMessageBox.warning(self,"PhotoSync",str(e))
             return
         def done(_):
+            self.cfg=self.cli.load_config()
             for key in ("password","otp","google_key"):
                 self.fields[key].clear()
             self.fields["data_dir"].setText(self.cli.APP_DIR)

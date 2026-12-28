@@ -130,6 +130,7 @@ public class SyncWorker extends Worker {
                 return Result.success();
             }
             boolean dry = getInputData().getBoolean(KEY_DRY, false);
+            migration = prefs(c).getBoolean("migration_mode", false);
             try { setForegroundAsync(foregroundInfo(c)).get(); } catch (Exception ignored) { /* runs anyway */ }
             status(c, "Syncing...");
 
@@ -157,7 +158,7 @@ public class SyncWorker extends Worker {
                 tried++;
                 results.add(syncTarget(c, "nas", Prefs.nasName(c), roots, dry));
             }
-            if (!dry && anyTarget && okRemotes.size() == tried) {
+            if (!dry && !migration && anyTarget && okRemotes.size() == tried) {
                 String sp = space(c, roots);              // online-only photos: free up space / bring back
                 if (!sp.isEmpty()) results.add(sp);
             }
@@ -174,11 +175,11 @@ public class SyncWorker extends Worker {
                     anyTarget = true;
                     if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
                     if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
-                    purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
+                    if (!migration) purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
                 }
             }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
-            status(c, anyTarget ? (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
+            status(c, anyTarget ? (migration ? "Migration · " : "") + (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
                     : "Nothing to sync with - turn on Google Drive or the NAS");
             return Result.success();
         } finally {
@@ -194,6 +195,7 @@ public class SyncWorker extends Worker {
         NasClient nas = null;
         try {
             LocalFolder real = new LocalFolder(roots, files ? Prefs.filesTrash() : Prefs.trash(), state, fs -> scanMedia(c, fs));
+            real.migrationMode = migration;
             Offload.Local local = new Offload.Local(real, Offload.get(c), !files);
             Sync.Remote remote;
             progress(c, label + ": looking at the files…", 0, 0);
@@ -210,11 +212,13 @@ public class SyncWorker extends Worker {
                 Set<String> known = new HashSet<>(L.keySet());
                 known.addAll(state.all().keySet());
                 nas.known = known;
+                nas.migrationMode = migration;
             }
             Map<String, Sync.Entry> R = Sync.within(remote.listAll(), real::covers);   // other PC folders are left alone
             Map<String, String> S = Sync.within(state.all(), real::covers);
             List<Sync.Action> actions = new ArrayList<>();
-            for (Sync.Action a : Sync.plan(L, R, S, Sync.within(state.md5s(), real::covers))) {
+            for (Sync.Action a : migration ? Sync.migrationPlan(L, R)
+                    : Sync.plan(L, R, S, Sync.within(state.md5s(), real::covers))) {
                 // an online-only photo can't be uploaded from here (e.g. a newly added target): the PC still has it
                 if ((a.kind.equals("upload") || a.kind.equals("conflict")) && local.isCloud(a.path)) continue;
                 actions.add(a);
@@ -226,12 +230,12 @@ public class SyncWorker extends Worker {
                 for (Sync.Action a : work) log(c, "  " + label + " would " + a);
                 return label + ": " + work.size() + " changes (see log)";
             }
-            if (nas != null) {                          // photos deleted elsewhere: to this device's Recycle bin, not up again
+            if (!migration && nas != null) {            // migration keeps files even when another device deleted them
                 boolean fresh = false;
                 for (Sync.Action a : actions) if (a.kind.equals("upload") && !S.containsKey(a.path)) { fresh = true; break; }
                 if (fresh) actions = Sync.skipDeleted(actions, L, R, S, nas.deletedMd5s());
             }
-            int online = straightToCloud(c, label, actions, local, remote, nas, R, state, name);
+            int online = migration ? 0 : straightToCloud(c, label, actions, local, remote, nas, R, state, name);
             work.clear();
             for (Sync.Action x : actions) if (!x.kind.equals("record") && !x.kind.equals("forget")) work.add(x);
             boolean allow = prefs(c).getBoolean("allow_mass_delete_once_" + name, false);
@@ -403,6 +407,7 @@ public class SyncWorker extends Worker {
 
     private final Map<String, Sync.Remote> okRemotes = new LinkedHashMap<>();
     private int tried;
+    private boolean migration;
 
     /**
      * "Keep on this device": photos older than the chosen time that are safely on every target become

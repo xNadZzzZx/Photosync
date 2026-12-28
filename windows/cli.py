@@ -50,7 +50,7 @@ def _console():
         print()
     return own
 sys.path.insert(0, HERE)
-from photosync.engine import plan, execute, check_safety, skip_deleted, MassDeleteError  # noqa: E402
+from photosync.engine import plan, migration_plan, execute, check_safety, skip_deleted, MassDeleteError  # noqa: E402
 from photosync.state import State  # noqa: E402
 from photosync.progress import Progress, FILE as PROGRESS_FILE  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
@@ -129,6 +129,7 @@ DEFAULTS = {
     "google_enabled": True,
     "drive_folder": "PhotoSync",
     "nas_enabled": False,
+    "migration_mode": False,
     "nas_quickconnect_id": "",
     "nas_lan_url": "",
     "nas_user": "",
@@ -434,14 +435,20 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print):
                                     os.path.join(APP_DIR, "trash-fonesync" if files else "trash"))
                     remote = make(ts)
                     t0 = time.time()
+                    migration = cfg.get("migration_mode", False)
+                    local.migration_mode = migration
                     L, S = local.scan(), ts.all()
+                    if isinstance(remote, Nas):
+                        remote.migration_mode = migration
                     if progress:
                         progress.stage(name, "listing")
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
                         remote.known = set(L) | set(S)
                     R = remote.list_all()
-                    actions = plan(L, R, S, ts.md5s())
-                    if hasattr(remote, "deleted_md5s") and any(a.kind == "upload" and a.path not in S for a in actions):
+                    if migration:
+                        (preview_log if dry_run else log.info)(f"[{label}] Migration mode · merging without deletions")
+                    actions = migration_plan(L, R) if migration else plan(L, R, S, ts.md5s())
+                    if not migration and hasattr(remote, "deleted_md5s") and any(a.kind == "upload" and a.path not in S for a in actions):
                         # photos deleted elsewhere: to this PC's Recycle bin, not uploaded again
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]

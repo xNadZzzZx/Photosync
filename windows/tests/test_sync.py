@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from photosync.engine import Entry, plan, execute, check_safety, MassDeleteError  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
+from photosync.engine import migration_plan
 from photosync.state import State  # noqa: E402
 
 
@@ -91,10 +92,11 @@ class Device:
                 out.add(os.path.relpath(os.path.join(d, f), self.root).replace(os.sep, "/"))
         return out
 
-    def sync(self, safety=True):
+    def sync(self, safety=True, migration=False):
         local = LocalFS(self.root, self.db)
+        local.migration_mode = migration
         L, R, S = local.scan(), self.drive.list_all(), self.state.all()
-        actions = plan(L, R, S, self.state.md5s())
+        actions = migration_plan(L, R) if migration else plan(L, R, S, self.state.md5s())
         if safety:
             check_safety(actions, max(len(S), 1), 20, 0.25)
         return execute(actions, local, self.drive, self.state, self.name, "20261127-1100", self.log.append)
@@ -128,6 +130,18 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.drive.uploads, 1)
         self.assertEqual(self.drive.downloads, 0)
         self.assertEqual(self.phone.files(), {"IMG_1.jpg"})
+
+    def test_import_keeps_both_edits_and_avoids_existing_conflict_name(self):
+        self.pc.write("pic.jpg", b"first")
+        self.pc.sync()
+        self.pc.write("pic.jpg", b"new version")
+        self.pc.write("pic (conflict import 1).jpg", b"existing file")
+        self.pc.sync(migration=True)
+        self.assertEqual(self.pc.read("pic.jpg"), b"first")
+        self.assertEqual(self.pc.read("pic (conflict import 1).jpg"), b"existing file")
+        self.assertEqual(self.pc.read("pic (conflict import 2).jpg"), b"new version")
+        self.assertEqual(self.drive.files, {p: self.pc.read(p) for p in self.pc.files()})
+        self.assertEqual(self.pc.sync(), {})
 
     def test_second_run_does_nothing(self):
         self.pc.write("a.jpg", b"a")

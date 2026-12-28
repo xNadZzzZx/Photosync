@@ -158,6 +158,23 @@ def _detect_moves(actions: list[Action], local: dict[str, Entry],
     return [a for a in out if a.kind != "_drop"]
 
 
+def migration_plan(local, remote):
+    """Merge as a first sync. No historical deletion, move, or one-sided edit wins."""
+    actions = plan(local, remote, {})
+    occupied = {p.casefold() for p in set(local) | set(remote)}
+    for action in actions:
+        if action.kind == "conflict":
+            number = 1
+            while True:
+                dest = conflict_name(action.path, "import", str(number))
+                number += 1
+                if dest.casefold() not in occupied:
+                    occupied.add(dest.casefold())
+                    action.dest = dest
+                    break
+    return actions
+
+
 def conflict_name(path: str, device: str, stamp: str) -> str:
     d, base = posixpath.split(path)
     stem, ext = posixpath.splitext(base)
@@ -235,7 +252,7 @@ def execute(actions: list[Action], local, remote, state, device: str,
                 e = local.entry(a.dest)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "conflict":
-                new = conflict_name(a.path, device, stamp)
+                new = a.dest or conflict_name(a.path, device, stamp)
                 local.move(a.path, new)
                 upload(new)
                 download(a.path)

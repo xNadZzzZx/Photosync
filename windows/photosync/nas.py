@@ -306,14 +306,24 @@ class Nas:
         return fallback() if fallback else self._md5_by_download(nas_path)
 
     def _md5_by_download(self, nas_path):
+        return self._stream_digest(nas_path, hashlib.md5())
+
+    def file_sha256(self, rel, size):
+        """Read a duplicate candidate without storing it or updating the shared index."""
+        return self._stream_digest(self._abs(rel), hashlib.sha256(), size)
+
+    def _stream_digest(self, nas_path, h, expected_size=None):
         r = self._raw("SYNO.FileStation.Download", "download",
                       {"path": json.dumps([nas_path]), "mode": "download"}, raw=True, timeout=900)
-        h = hashlib.md5()
+        received = 0
         with r:
             if "json" in (r.headers.get("Content-Type") or ""):
-                raise NasError("NAS could not give the file's MD5 (599)", 599)
+                raise NasError("NAS could not read the file for verification", 599)
             for b in iter(lambda: r.read(1 << 20), b""):
                 h.update(b)
+                received += len(b)
+        if expected_size is not None and received != expected_size:
+            raise NasError("File changed size or download was incomplete")
         return h.hexdigest()
 
     def _info(self, nas_path):
@@ -353,6 +363,8 @@ class Nas:
         md5s = {}
         idx = None
         for x in found:
+            if self.migration_mode:
+                continue
             m = self.state.remote_md5(*x) if self.state else None
             if not m:
                 if idx is None:
@@ -409,7 +421,8 @@ class Nas:
         return e
 
     def _raw_upload(self, local_path, nas_dir, name, mtime):
-        fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true"}
+        overwrite = not self.migration_mode or name == self.INDEX
+        fields = {"path": nas_dir, "create_parents": "true", "overwrite": "true" if overwrite else "false"}
         if mtime:
             fields["mtime"] = str(int(mtime * 1000))
         form = self._form("SYNO.FileStation.Upload", "upload", {})
@@ -443,6 +456,7 @@ class Nas:
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
 
     # ------------------------------------------------------------------ shared fingerprint list
+    migration_mode = False
     known = None        # paths this device has or synced before: only those need a fingerprint before planning
     INDEX = ".photosync-index.json"
     _index_changed = False

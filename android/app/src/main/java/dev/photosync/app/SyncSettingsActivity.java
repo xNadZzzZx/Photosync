@@ -177,6 +177,14 @@ public class SyncSettingsActivity extends Activity {
         });
         c.addView(keep, wrap());
 
+        c = section(col, "📥", "Migration", () -> prefs.getBoolean("migration_mode", false) ? "On · keeping both copies" : "Off");
+        CompoundButton migration = toggle(c, "Merge libraries without syncing deletions", prefs.getBoolean("migration_mode", false));
+        small(c, "Applies to PhotoSync and FoneSync on this device from the next pass. Missing files are copied back. Different versions are kept. Allow space for full downloads. Turn off after all devices finish importing.");
+        migration.setOnCheckedChangeListener((btn, on) -> {
+            prefs.edit().putBoolean("migration_mode", on).apply();
+            refreshSummaries();
+        });
+
         // ---- When to sync
         c = section(col, "⏱", "When to sync", () -> (prefs.getBoolean("enabled", false) ? "Automatic" : "Automatic sync is off")
                 + " · " + (prefs.getBoolean("roaming", false) ? "Wi-Fi, mobile data and roaming"

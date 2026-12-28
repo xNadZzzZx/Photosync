@@ -61,9 +61,33 @@ class CliTest(unittest.TestCase):
             cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None)
             with open(progress_path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f), progress)
-            log = open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8").read()
+            with open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8") as log_file:
+                log = log_file.read()
             self.assertIn("[Google Drive] sync failed", log)
             self.assertIn("[NAS] upload: DCIM/Camera/a.jpg", log)
+            # Both paths have sync history. Migration must restore each missing side.
+            cfg.update(migration_mode=True, google_enabled=False)
+            os.remove(os.path.join(pc, "DCIM", "Camera", "a.jpg"))
+            F.FILES.pop("/photo/PhotoSync/DCIM/Camera/b.jpg")
+            lines = []
+            cli.sync_once(cfg, dry_run=True, preview_log=lines.append)
+            self.assertIn("Migration mode", "".join(lines))
+            self.assertFalse(any("delete_" in line for line in lines))
+            cli.sync_once(cfg)
+            self.assertEqual(F.FILES["/photo/PhotoSync/DCIM/Camera/b.jpg"]["data"], b"from phone")
+            with open(os.path.join(pc, "DCIM", "Camera", "a.jpg"), "rb") as f:
+                self.assertEqual(f.read(), b"photo a")
+            cfg["migration_mode"] = False
+            cli.sync_once(cfg)
+            with open(progress_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["targets"]["nas"]["planned"], 0)
+            # Existing index and cache both describe the old bytes.
+            F.FILES["/photo/PhotoSync/DCIM/Camera/a.jpg"]["data"] = b"photo z"
+            cfg["migration_mode"] = True
+            cli.sync_once(cfg)
+            self.assertEqual(F.FILES["/photo/PhotoSync/DCIM/Camera/a (conflict import 1).jpg"]["data"], b"photo a")
+            with open(os.path.join(pc, "DCIM", "Camera", "a.jpg"), "rb") as f:
+                self.assertEqual(f.read(), b"photo z")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

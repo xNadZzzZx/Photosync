@@ -459,6 +459,7 @@ public class NasClient implements Sync.Remote {
         List<Object[]> todo = new ArrayList<>();
         Map<String, String[]> idx = null;
         for (Object[] x : found) {
+            if (migrationMode) { todo.add(x); continue; }
             String rel = (String) x[0];
             String m = cache == null ? null : cache.remoteMd5(rel, (Long) x[1], (Long) x[2]);
             if (m == null) {
@@ -526,7 +527,7 @@ public class NasClient implements Sync.Remote {
 
     private void rawUpload(File file, String dir, String name, long mtimeMs) throws IOException {
         Map<String, String> fields = form("SYNO.FileStation.Upload", "upload",
-                p("path", dir, "create_parents", "true", "overwrite", "true"));
+                p("path", dir, "create_parents", "true", "overwrite", !migrationMode || INDEX.equals(name) ? "true" : "false"));
         fields.remove("_sid");
         if (mtimeMs > 0) fields.put("mtime", String.valueOf(mtimeMs));
         String boundary = "----PhotoSync" + UUID.randomUUID().toString().replace("-", "");
@@ -571,6 +572,7 @@ public class NasClient implements Sync.Remote {
     private boolean indexChanged;
     /** Paths this device has or synced before: only those need a fingerprint before planning (null = all). */
     public Set<String> known;
+    public boolean migrationMode;
     private static boolean wroteIndex;      // written at least once since the app started
 
     /** rel -> {size, md5, unix time} of files deleted (into the NAS Recycle Bin), from all devices. */
