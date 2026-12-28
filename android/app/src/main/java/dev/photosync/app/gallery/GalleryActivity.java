@@ -180,21 +180,15 @@ public class GalleryActivity extends GridScreen implements AlbumGrid.Listener, P
     /** Bottom-left: live progress while syncing ("NAS: uploading 3 of 40 · 12 MB of 300 MB"), else the last result. */
     private void showStatus() {
         if (panelStatus == null) return;
-        String prog = Prefs.get(this).getString("progress", "");
-        boolean fresh = System.currentTimeMillis() - Prefs.get(this).getLong("progress_at", 0) < 15 * 60_000;
-        if (!prog.isEmpty() && fresh) {           // (an old line left by a sync that was stopped is ignored)
-            panelStatus.setText("⟳ " + prog + "\n\nVersion " + version);
-            panelStatus.setTextColor(0xFF4C8DFF);
-            return;
-        }
-        String st = Prefs.get(this).getString("status", "Not synced yet");
+        String st = "PhotoSync · " + SyncWorker.display(this, false);
+        if (Prefs.filesOn(this)) st += "\nFoneSync · " + SyncWorker.display(this, true);
         boolean bad = st.contains("failed") || st.contains("paused") || st.contains("needs");
         panelStatus.setText((bad ? "⚠ " : "") + st + "\n\nVersion " + version);
         panelStatus.setTextColor(bad ? 0xFFE5484D : Ui.sub(this));
     }
 
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener statusListener = (sp, key) -> {
-        if ("progress".equals(key) || "status".equals(key)) runOnUiThread(this::showStatus);
+        if ("progress".equals(key) || "status".equals(key) || "progress_files".equals(key) || "status_files".equals(key)) runOnUiThread(this::showStatus);
         if (SharedAlbumStyles.KEY.equals(key)) runOnUiThread(this::render);
         if (key != null && key.startsWith("delete_pending_")) deletionBanner.post(this::updateDeletionWarning);
     };

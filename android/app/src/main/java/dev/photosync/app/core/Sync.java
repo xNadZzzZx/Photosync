@@ -298,6 +298,16 @@ public final class Sync {
 
     public static Map<String, Integer> execute(List<Action> actions, Local local, Remote remote,
                                                StateStore state, String device, String stamp, Log log, Progress progress) {
+        return execute(actions, local, remote, state, device, stamp, log, progress, null);
+    }
+
+    private static void completed(java.util.function.Consumer<String> listener, String direction) {
+        if (listener != null) try { listener.accept(direction); } catch (RuntimeException ignored) {}
+    }
+
+    public static Map<String, Integer> execute(List<Action> actions, Local local, Remote remote,
+                                               StateStore state, String device, String stamp, Log log,
+                                               Progress progress, java.util.function.Consumer<String> listener) {
         Map<String, Integer> counts = new TreeMap<>();
         for (Action a : actions) {
             if (progress != null) progress.at(a);
@@ -306,8 +316,8 @@ public final class Sync {
                 if (a.dest != null) SafePaths.relative(a.dest);
                 switch (a.kind) {
                     case "record": { Entry e = local.entry(a.path); state.set(a.path, e.hash, e.md5); break; }
-                    case "upload": upload(local, remote, state, a.path); break;
-                    case "download": download(local, remote, state, a.path); break;
+                    case "upload": upload(local, remote, state, a.path); completed(listener, "upload"); break;
+                    case "download": download(local, remote, state, a.path); completed(listener, "download"); break;
                     case "delete_local":
                         remote.assertCurrent(a.path, null);
                         local.trash(a.path); state.remove(a.path); break;
@@ -329,8 +339,8 @@ public final class Sync {
                     case "conflict": {
                         String renamed = a.dest != null ? a.dest : conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
                         local.move(a.path, renamed);
-                        upload(local, remote, state, renamed);
-                        download(local, remote, state, a.path);
+                        upload(local, remote, state, renamed); completed(listener, "upload");
+                        download(local, remote, state, a.path); completed(listener, "download");
                         break;
                     }
                     case "forget": state.remove(a.path); break;

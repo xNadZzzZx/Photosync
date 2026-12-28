@@ -18,6 +18,8 @@ if __name__ == "__main__":
                                 f"http://127.0.0.1:{server.server_port}", folder, mode],
                                check=True, timeout=90)
             assert fake.CFG["md5_tasks"] > 0
+            if mode == "roundtrip":
+                assert "/photo/PhotoSync/.photosync-devices/0123456789abcdef0123456789abcdef.json" in fake.FILES
             print(mode, "passed")
     finally:
         server.shutdown()

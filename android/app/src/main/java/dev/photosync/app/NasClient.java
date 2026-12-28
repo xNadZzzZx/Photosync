@@ -712,6 +712,14 @@ public class NasClient implements Sync.Remote {
     }
 
     private JSONObject readActivity() throws IOException {
+        // Some DSM versions return an HTTP error for a missing download on first use.
+        boolean directory = false, found = false;
+        for (JSONObject entry : listDir(folder))
+            if (".photosync-devices".equals(entry.optString("name"))) directory = true;
+        if (!directory) return null;
+        for (JSONObject entry : listDir(abs(".photosync-devices")))
+            if ((activityId + ".json").equals(entry.optString("name"))) found = true;
+        if (!found) return null;
         String path = abs(".photosync-devices/" + activityId + ".json");
         HttpURLConnection h = open("SYNO.FileStation.Download", "download",
                 p("path", arr(path), "mode", "download"), 120000);
@@ -761,7 +769,7 @@ public class NasClient implements Sync.Remote {
             File tmp = File.createTempFile("photosync-device", ".json");
             try {
                 try (OutputStream o = new FileOutputStream(tmp)) { o.write(root.toString().getBytes(StandardCharsets.UTF_8)); }
-                rawUpload(tmp, abs(".photosync-devices"), activityId + ".json", 0);
+                rawUpload(tmp, abs(".photosync-devices"), activityId + ".json", 0, old != null);
                 activityEvents.clear();
             } finally { tmp.delete(); }
         } catch (org.json.JSONException e) { throw new IOException(e); }

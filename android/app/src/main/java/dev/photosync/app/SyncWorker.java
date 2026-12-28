@@ -18,7 +18,7 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
+import dev.photosync.app.core.SyncJobs;
 
 import dev.photosync.app.core.LocalFolder;
 import dev.photosync.app.core.Sync;
@@ -95,7 +95,14 @@ public class SyncWorker extends Worker {
         }
         return new org.json.JSONArray(fields).toString();
     }
-    private static final ReentrantLock LOCK = new ReentrantLock();
+    private static final String FILES = "files_job", CAMERA = "photosync-camera";
+    private static final SyncJobs jobs = new SyncJobs();
+    private boolean fileJob;
+    private String key(String name) { return fileJob ? name + "_files" : name; }
+    private String library() { return fileJob ? "FoneSync" : "PhotoSync"; }
+    private static Data job(Data input, boolean files) {
+        return new Data.Builder().putAll(input).putBoolean(FILES, files).build();
+    }
     private final MediaHealth media = new MediaHealth();
     private final Set<String> failures = new TreeSet<>();
     private LocalFolder photoInventory, documentInventory;
@@ -116,31 +123,39 @@ public class SyncWorker extends Worker {
         Constraints cons = new Constraints.Builder()
                 .setRequiredNetworkType(allowedNetwork(c))
                 .setRequiresBatteryNotLow(true).build();
-        PeriodicWorkRequest r = new PeriodicWorkRequest.Builder(SyncWorker.class, 15, TimeUnit.MINUTES)
-                .setConstraints(cons).build();
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, r);
+        for (boolean files : new boolean[]{false,true}) {
+            PeriodicWorkRequest r = new PeriodicWorkRequest.Builder(SyncWorker.class, 15, TimeUnit.MINUTES)
+                    .setInputData(job(Data.EMPTY, files)).setConstraints(cons).build();
+            WorkManager.getInstance(c).enqueueUniquePeriodicWork(files ? PERIODIC+"-files" : PERIODIC,
+                    ExistingPeriodicWorkPolicy.UPDATE, r);
+        }
         prefs(c).edit().putBoolean("enabled", true).apply();
         watch(c);
     }
 
-    /** Starts a sync about 30 seconds after new photos or videos appear (camera, screenshots, downloads). */
-    static void watch(Context c) {
+    /** Queues a photo pass when Android reports new media (camera, screenshots, downloads). */
+    static void watch(Context c) { watch(c, false); }
+    private static void watch(Context c, boolean fired) {
         if (!prefs(c).getBoolean("enabled", false)) return;
         Constraints cons = new Constraints.Builder()
                 .addContentUriTrigger(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
                 .addContentUriTrigger(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-                .setTriggerContentUpdateDelay(30, TimeUnit.SECONDS)
-                .setTriggerContentMaxDelay(2, TimeUnit.MINUTES)
+                .setTriggerContentUpdateDelay(2, TimeUnit.SECONDS)
+                .setTriggerContentMaxDelay(10, TimeUnit.SECONDS)
                 .build();
         OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(WatchWorker.class).setConstraints(cons).build();
-        WorkManager.getInstance(c).enqueueUniqueWork(WATCH, ExistingWorkPolicy.REPLACE, r);
+        WorkManager.getInstance(c).enqueueUniqueWork(WATCH, fired ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.KEEP, r);
     }
 
     /** Fired by the media watcher: queue a sync (on the allowed network) and keep watching. */
     public static class WatchWorker extends Worker {
         public WatchWorker(@NonNull Context c, @NonNull WorkerParameters p) { super(c, p); }
         @NonNull @Override public Result doWork() {
-            runAuto(getApplicationContext());
+            Context c = getApplicationContext();
+            if (prefs(c).getBoolean("enabled", false)) {
+                watch(c, true);
+                queue(c, CAMERA, Data.EMPTY, false, allowedNetwork(c), ExistingWorkPolicy.APPEND_OR_REPLACE);
+            }
             return Result.success();
         }
     }
@@ -148,10 +163,17 @@ public class SyncWorker extends Worker {
     /** An automatic sync (app opened, new photos): only on the network the settings allow. */
     public static void runAuto(Context c) {
         if (!prefs(c).getBoolean("enabled", false)) return;
+        queue(c, AUTO, Data.EMPTY, false, allowedNetwork(c), ExistingWorkPolicy.KEEP);
+        if (Prefs.filesOn(c)) queue(c, AUTO, Data.EMPTY, true, allowedNetwork(c), ExistingWorkPolicy.KEEP);
+    }
+
+    private static void queue(Context c, String name, Data data, boolean files, NetworkType network,
+                              ExistingWorkPolicy policy) {
         OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
-                .setConstraints(new Constraints.Builder().setRequiredNetworkType(allowedNetwork(c)).build())
-                .build();
-        WorkManager.getInstance(c).enqueueUniqueWork(AUTO, ExistingWorkPolicy.KEEP, r);
+                .setInputData(job(data, files))
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(network).build())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS).build();
+        WorkManager.getInstance(c).enqueueUniqueWork(files ? name+"-files" : name, policy, r);
     }
 
     /** Called when the gallery opens: sync if the last one was more than 5 minutes ago. */
@@ -165,8 +187,9 @@ public class SyncWorker extends Worker {
     }
 
     public static void stop(Context c) {
-        WorkManager.getInstance(c).cancelUniqueWork(PERIODIC);
         prefs(c).edit().putBoolean("enabled", false).apply();
+        for (String id : new String[]{PERIODIC, PERIODIC+"-files", WATCH, CAMERA, AUTO, AUTO+"-files",
+                "photosync-retry", "photosync-retry_files"}) WorkManager.getInstance(c).cancelUniqueWork(id);
     }
 
     public static void runNow(Context c, boolean dryRun) {
@@ -181,12 +204,14 @@ public class SyncWorker extends Worker {
     }
 
     private static void enqueueNow(Context c, Data input) {
-        OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
-                .setInputData(input)
-                .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .build();
         String target = input.getString(KEY_DELETE_TARGET);
-        WorkManager.getInstance(c).enqueueUniqueWork(target == null ? NOW : NOW + "-approval-" + target, ExistingWorkPolicy.KEEP, r);
+        if (target != null) {
+            queue(c, NOW+"-approval-"+target, input, target.endsWith("files"), NetworkType.CONNECTED,
+                    ExistingWorkPolicy.KEEP);
+            return;
+        }
+        queue(c, NOW, input, false, NetworkType.CONNECTED, ExistingWorkPolicy.APPEND_OR_REPLACE);
+        if (Prefs.filesOn(c)) queue(c, NOW, input, true, NetworkType.CONNECTED, ExistingWorkPolicy.APPEND_OR_REPLACE);
     }
 
     private boolean approved(Context c, String name, String token) {
@@ -197,7 +222,7 @@ public class SyncWorker extends Worker {
                 && token.equals(pendingToken(c, name));
     }
 
-    public static void log(Context c, String line) {
+    public static synchronized void log(Context c, String line) {
         SharedPreferences p = prefs(c);
         String stamp = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
         List<String> lines = new ArrayList<>(Arrays.asList(p.getString("log", "").split("\n")));
@@ -206,14 +231,33 @@ public class SyncWorker extends Worker {
         p.edit().putString("log", String.join("\n", lines).trim()).apply();
     }
 
-    public static void status(Context c, String s) { prefs(c).edit().putString("status", s).apply(); }
+    private void status(Context c, String s) { prefs(c).edit().putString(key("status"), s).apply(); }
+
+    public static String display(Context c, boolean files) {
+        SharedPreferences p = prefs(c);
+        String suffix = files ? "_files" : "";
+        String progress = p.getString("progress"+suffix, "");
+        return active(c, files) && !progress.isEmpty() ? progress : p.getString("status"+suffix, "Not synced yet");
+    }
+
+    public static boolean active(Context c, boolean files) {
+        return jobs.active(files);
+    }
 
     // ------------------------------------------------------------------ work
     @NonNull @Override public Result doWork() {
         Context c = getApplicationContext();
-        if (!LOCK.tryLock()) return getInputData().getString(KEY_DELETE_TARGET) != null ? Result.retry() : Result.success();   // a sync is already running
+        Data input = getInputData();
+        String approval = input.getString(KEY_DELETE_TARGET);
+        fileJob = input.getBoolean(FILES, approval != null && approval.endsWith("files"));
+        if (fileJob && !Prefs.filesOn(c)) return Result.success();
+        // Periodic jobs installed by older versions have no library selection.
+        if (!input.getKeyValueMap().containsKey(FILES) && approval == null && Prefs.filesOn(c))
+            queue(c, AUTO, input, true, allowedNetwork(c), ExistingWorkPolicy.KEEP);
+        if (!jobs.start(fileJob)) return Result.retry();
         boolean dry = getInputData().getBoolean(KEY_DRY, false);
         try {
+            progress(c, "", 0, 0);
             if (!Environment.isExternalStorageManager()) {
                 status(c, "Needs \"All files access\" - open Sync settings");
                 if (!dry) {
@@ -226,77 +270,93 @@ public class SyncWorker extends Worker {
             progressRun = UUID.randomUUID().toString();
             progressStarted = System.currentTimeMillis();
             progressChannel = progressChannel(c); // keep a stable channel for this run
-            prefs(c).edit().putString(PROGRESS_ACTIVE, progressRun).remove(PROGRESS_DISMISSED).apply();
+            prefs(c).edit().putString(key(PROGRESS_ACTIVE), progressRun).remove(key(PROGRESS_DISMISSED)).apply();
             try { setForegroundAsync(foregroundInfo(c)).get(); } catch (Exception ignored) { /* runs anyway */ }
             status(c, "Syncing...");
 
-            LinkedHashMap<String, File> roots = Prefs.folders(c);
-            for (Iterator<Map.Entry<String, File>> it = roots.entrySet().iterator(); it.hasNext(); ) {
-                Map.Entry<String, File> r = it.next();
-                boolean standard = r.getKey().equals("DCIM") || r.getKey().equals("Pictures");
-                if (standard && !dry) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
-                if (!r.getValue().isDirectory()) {
-                    // e.g. SD card taken out: skip it, so its photos are left alone everywhere (never "deleted")
-                    log(c, "Skipping " + r.getKey() + ": folder not found (" + r.getValue() + ")");
-                    failures.add("Missing photo folder");
-                    it.remove();
-                }
-            }
             List<String> results = new ArrayList<>();
-            okRemotes.clear(); tried = 0;
             boolean anyTarget = false;
-            if (Prefs.googleOn(c) && prefs(c).getBoolean("signed_in", false)) {
-                anyTarget = true;
-                tried++;
-                results.add(syncTarget(c, "google", "Google Drive", roots, dry));
-            }
-            if (Prefs.nasOn(c) && !Prefs.nasUser(c).isEmpty()) {
-                anyTarget = true;
-                tried++;
-                results.add(syncTarget(c, "nas", Prefs.nasName(c), roots, dry));
-            }
-            if (!dry && anyTarget) media.check(c, photoInventory, false);
-            if (!dry && !migration && anyTarget && failures.isEmpty() && okRemotes.size() == tried) {
-                String sp = space(c, roots);              // online-only photos: free up space / bring back
-                if (!sp.isEmpty()) results.add(sp);
-            }
-            boolean viaNas = !Prefs.nasUser(c).isEmpty() && prefs(c).getBoolean("files_nas", true);
-            boolean viaDrive = Prefs.filesDriveOn(c) && prefs(c).getBoolean("signed_in", false);
-            if (Prefs.filesOn(c) && (viaNas || viaDrive)) {             // FoneSync: documents etc.
-                if (!dry && viaNas && prefs(c).getBoolean("files_all", true)) addNasFolders(c);   // same folders on every device
-                LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
-                for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
+            if (!fileJob) {
+                LinkedHashMap<String, File> roots = Prefs.folders(c);
+                for (Iterator<Map.Entry<String, File>> it = roots.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, File> r = it.next();
+                    boolean standard = r.getKey().equals("DCIM") || r.getKey().equals("Pictures");
+                    if (standard && !dry) r.getValue().mkdirs();     // Pictures may not exist yet on a new phone
                     if (!r.getValue().isDirectory()) {
-                        log(c, "FoneSync: skipping " + r.getKey() + " (folder not found)");
-                        failures.add("Missing FoneSync folder");
+                        // e.g. SD card taken out: skip it, so its photos are left alone everywhere (never "deleted")
+                        log(c, "Skipping " + r.getKey() + ": folder not found (" + r.getValue() + ")");
+                        failures.add("Missing photo folder");
                         it.remove();
                     }
                 }
-                if (!fr.isEmpty()) {
+                if (Prefs.googleOn(c) && prefs(c).getBoolean("signed_in", false)) {
                     anyTarget = true;
-                    if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
-                    if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
-                    if (!dry) media.check(c, documentInventory, true);
-                    if (!dry && !migration && (!viaNas || okRemotes.containsKey("nasfiles"))
-                            && (!viaDrive || okRemotes.containsKey("drivefiles")))
-                        purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
+                    tried++;
+                    results.add(syncTarget(c, "google", "Google Drive", roots, dry));
+                }
+                if (Prefs.nasOn(c) && !Prefs.nasUser(c).isEmpty()) {
+                    anyTarget = true;
+                    tried++;
+                    results.add(syncTarget(c, "nas", Prefs.nasName(c), roots, dry));
+                }
+                if (!dry && anyTarget) media.check(c, photoInventory, false);
+                if (!dry && !migration && anyTarget && failures.isEmpty() && okRemotes.size() == tried) {
+                    String sp = space(c, roots);              // online-only photos: free up space / bring back
+                    if (!sp.isEmpty()) results.add(sp);
+                }
+            } else {
+                boolean viaNas = !Prefs.nasUser(c).isEmpty() && prefs(c).getBoolean("files_nas", true);
+                boolean viaDrive = Prefs.filesDriveOn(c) && prefs(c).getBoolean("signed_in", false);
+                if (Prefs.filesOn(c) && (viaNas || viaDrive)) {             // FoneSync: documents etc.
+                    if ((viaNas && Prefs.nasOn(c) && SyncJobs.overlaps(Prefs.nasFolder(c), Prefs.filesNasFolder(c)))
+                            || (viaDrive && Prefs.googleOn(c) && SyncJobs.overlaps(Prefs.driveFolder(c), Prefs.filesDriveFolder(c)))) {
+                        status(c, "FoneSync paused: choose separate remote folders for photos and files");
+                        return Result.success();
+                    }
+                    if (!dry && viaNas && prefs(c).getBoolean("files_all", true)) addNasFolders(c);   // same folders on every device
+                    LinkedHashMap<String, File> fr = Prefs.fileFolders(c);
+                    try {
+                        for (File file : fr.values()) for (File photo : Prefs.folders(c).values())
+                            if (SyncJobs.overlaps(file.getCanonicalPath(), photo.getCanonicalPath())) {
+                                status(c, "FoneSync paused: choose separate phone folders for photos and files");
+                                return Result.success();
+                            }
+                    } catch (java.io.IOException e) {
+                        status(c, "FoneSync paused: cannot check phone folder paths");
+                        return Result.success();
+                    }
+                    for (Iterator<Map.Entry<String, File>> it = fr.entrySet().iterator(); it.hasNext(); ) {
+                        Map.Entry<String, File> r = it.next();
+                        if (!r.getValue().isDirectory()) {
+                            log(c, "FoneSync: skipping " + r.getKey() + " (folder not found)");
+                            failures.add("Missing FoneSync folder");
+                            it.remove();
+                        }
+                    }
+                    if (!fr.isEmpty()) {
+                        anyTarget = true;
+                        if (viaNas) results.add(syncTarget(c, "nasfiles", Prefs.nasName(c) + " · FoneSync", fr, dry));
+                        if (viaDrive) results.add(syncTarget(c, "drivefiles", "Google Drive · FoneSync", fr, dry));
+                        if (!dry) media.check(c, documentInventory, true);
+                        if (!dry && !migration && (!viaNas || okRemotes.containsKey("nasfiles"))
+                                && (!viaDrive || okRemotes.containsKey("drivefiles")))
+                            purgeTrash(Prefs.filesTrash(), dev.photosync.app.gallery.Actions.keepDays(c));
+                    }
                 }
             }
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
             if (!dry && (anyTarget || !failures.isEmpty())) {
                 results.add(media.summary());
-                prefs(c).edit().putString("media_details", media.details()).apply();
+                prefs(c).edit().putString(key("media_details"), media.details()).apply();
                 healthAlert(c);
             }
             status(c, anyTarget ? (migration ? "Migration · " : "") + (dry ? "Preview " : "Last sync ") + done + "\n" + String.join("\n", results)
                     : "Nothing to sync with - turn on Google Drive or the NAS");
             return Result.success();
         } finally {
-            if (!progressRun.isEmpty() && progressRun.equals(prefs(c).getString(PROGRESS_ACTIVE, "")))
-                prefs(c).edit().remove(PROGRESS_ACTIVE).remove(PROGRESS_DISMISSED).apply();
-            LOCK.unlock();
-            watch(c);                                   // keep watching for new photos
+            if (!progressRun.isEmpty() && progressRun.equals(prefs(c).getString(key(PROGRESS_ACTIVE), "")))
+                prefs(c).edit().remove(key(PROGRESS_ACTIVE)).remove(key(PROGRESS_DISMISSED)).apply();
+            jobs.finish(fileJob);
         }
     }
 
@@ -395,7 +455,8 @@ public class SyncWorker extends Worker {
                         progress(c, label + ": " + verb + " " + done[0] + " of " + n + bytes, (int) done[0], n);
                         Long b = sizes.get(a.kind + a.path);
                         done[1] += b == null ? 0 : b;
-                    });
+                    }, direction -> prefs(c).edit().putLong("last_" + direction + "_" + name,
+                            System.currentTimeMillis()).apply());
             counts.remove("record"); counts.remove("forget");
             if (nas != null) {
                 try { nas.saveIndex(); } catch (Exception e) { log(c, label + ": couldn't save the shared file list (" + e.getMessage() + ")"); }
@@ -427,7 +488,7 @@ public class SyncWorker extends Worker {
         } finally {
             progress(c, "", 0, 0);
             if (nas != null) {
-                if (!dry) try { nas.publishActivity(); } catch (Exception e) { log(c, label + ": device activity unavailable"); }
+                if (!dry) try { nas.publishActivity(); } catch (Exception e) { log(c, label + ": device activity unavailable (" + (e instanceof NasClient.NasException ? "NAS error " + ((NasClient.NasException)e).code : e.getClass().getSimpleName()) + ")"); }
                 nas.logout();
             }
             state.close();
@@ -435,12 +496,12 @@ public class SyncWorker extends Worker {
     }
 
     /** After a network failure, try again in about 3 minutes instead of waiting for the 15-minute run. */
-    static void retrySoon(Context c) {
+    private void retrySoon(Context c) {
         OneTimeWorkRequest r = new OneTimeWorkRequest.Builder(SyncWorker.class)
-                .setInitialDelay(3, TimeUnit.MINUTES)
+                .setInputData(job(Data.EMPTY, fileJob)).setInitialDelay(3, TimeUnit.MINUTES)
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(allowedNetwork(c)).build())
                 .build();
-        WorkManager.getInstance(c).enqueueUniqueWork("photosync-retry", ExistingWorkPolicy.KEEP, r);
+        WorkManager.getInstance(c).enqueueUniqueWork(key("photosync-retry"), ExistingWorkPolicy.KEEP, r);
     }
 
     /**
@@ -690,19 +751,20 @@ public class SyncWorker extends Worker {
         long now = System.currentTimeMillis();
         if (!text.isEmpty() && done > 0 && done < total && now - lastProgress < 500) return;
         lastProgress = now;
-        prefs(c).edit().putString("progress", text).putLong("progress_at", now).apply();
+        prefs(c).edit().putString(key("progress"), text).putLong(key("progress_at"), now)
+                .putInt(key("progress_count"), done).putInt(key("progress_total"), total).apply();
         // A deliberate swipe must not be undone by the next progress tick.
         // On Android versions that don't allow dismissing an ongoing foreground
         // service notification, it remains until WorkManager completes the run.
         if (text.isEmpty() || progressRun.isEmpty()
-                || progressRun.equals(prefs(c).getString(PROGRESS_DISMISSED, ""))) return;
+                || progressRun.equals(prefs(c).getString(key(PROGRESS_DISMISSED), ""))) return;
         try { setForegroundAsync(buildProgress(c, text, done, total)); }
         catch (Exception ignored) {}
     }
 
     private ForegroundInfo foregroundInfo(Context c) {
         ensureChannel(c);
-        return buildProgress(c, "Checking photos and files…", 0, 0);
+        return buildProgress(c, fileJob ? "Checking files…" : "Checking photos…", 0, 0);
     }
 
     private void healthAlert(Context c) {
@@ -717,16 +779,16 @@ public class SyncWorker extends Worker {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         SharedPreferences p = prefs(c);
         boolean warning = !failures.isEmpty() || media.problems > 0 || media.incomplete;
-        p.edit().putBoolean("health_warning", warning).apply();
+        p.edit().putBoolean(key("health_warning"), warning).apply();
         if (!warning) {
-            p.edit().remove("health_alert").apply();
-            nm.cancel(2);
+            p.edit().remove(key("health_alert")).apply();
+            nm.cancel(fileJob ? 12 : 2);
             return;
         }
         String key = failures.toString() + "/" + media.problems + "/" + media.incomplete;
         long now = System.currentTimeMillis();
-        long elapsed = now - p.getLong("health_alert_at", 0);
-        if (key.equals(p.getString("health_alert", "")) && elapsed >= 0 && elapsed < 86400000L) return;
+        long elapsed = now - p.getLong(key("health_alert_at"), 0);
+        if (key.equals(p.getString(key("health_alert"), "")) && elapsed >= 0 && elapsed < 86400000L) return;
         String text = (failures.isEmpty() ? "" : "Sync needs attention. ") +
                 (media.problems > 0 ? media.problems + " media files need review. " : "") +
                 (media.incomplete ? "Media check incomplete. " : "") + "Open sync settings for details.";
@@ -736,12 +798,12 @@ public class SyncWorker extends Worker {
                 new android.content.Intent(c, SyncSettingsActivity.class), android.app.PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(c, "sync_health")
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle("PhotoSync").setContentText(text).setContentIntent(open).setAutoCancel(true)
+                .setContentTitle(library()).setContentText(text).setContentIntent(open).setAutoCancel(true)
                 .setStyle(new Notification.BigTextStyle().bigText(text)).build();
         try {
             if (nm.areNotificationsEnabled()) {
-                nm.notify(2, n);
-                p.edit().putString("health_alert", key).putLong("health_alert_at", now).apply();
+                nm.notify(fileJob ? 12 : 2, n);
+                p.edit().putString(key("health_alert"), key).putLong(key("health_alert_at"), now).apply();
             }
         } catch (SecurityException ignored) {}
     }
@@ -753,12 +815,12 @@ public class SyncWorker extends Worker {
         android.content.Intent dismissIntent = new android.content.Intent(c, SyncNotificationReceiver.class)
                 .setAction(SyncNotificationReceiver.ACTION_DISMISS)
                 .setData(android.net.Uri.parse("photosync://sync-progress/" + progressRun))
-                .putExtra("run", progressRun);
+                .putExtra("run", progressRun).putExtra("files", fileJob);
         android.app.PendingIntent dismiss = android.app.PendingIntent.getBroadcast(c, 203, dismissIntent,
                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder nb = new Notification.Builder(c, progressChannel)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("PhotoSync · FoneSync").setContentText(text)
+                .setContentTitle(library()).setContentText(text)
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(open).setDeleteIntent(dismiss)
@@ -768,7 +830,7 @@ public class SyncWorker extends Worker {
             nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         if (total > 0) nb.setProgress(total, Math.min(done, total), false);
         else nb.setProgress(0, 0, true);
-        return new ForegroundInfo(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        return new ForegroundInfo(fileJob ? 11 : 1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     }
 
     private static void notifyUser(Context c, String name, String title, String text) {
@@ -793,7 +855,7 @@ public class SyncWorker extends Worker {
         try {
             nm.notify(reviewId(name), n);
             prefs(c).edit().putString(key, token).apply();
-            nm.cancel(2); // retire the previous single shared warning after posting this target's alert
+
         } catch (SecurityException ignored) {}
     }
 }

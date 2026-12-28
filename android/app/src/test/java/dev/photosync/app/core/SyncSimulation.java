@@ -97,11 +97,13 @@ public class SyncSimulation {
                 if (a.kind.startsWith("delete") || a.kind.startsWith("move")) throw new AssertionError(a);
             Sync.execute(actions, lf, d, st, name, "import", s -> {});
         }
+        final List<String> transfers = new java.util.ArrayList<>();
         Map<String, Integer> sync(File source) throws Exception {
             LocalFolder lf = new LocalFolder(source, trash, st, null);
             List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
             Sync.checkSafety(a, Math.max(st.all().size(), 1), 20, 0.25);
-            return Sync.execute(a, lf, d, st, name, "20261127-1100", s -> {});
+            transfers.clear();
+            return Sync.execute(a, lf, d, st, name, "20261127-1100", s -> {}, null, transfers::add);
         }
     }
 
@@ -112,6 +114,18 @@ public class SyncSimulation {
     }
 
     public static void main(String[] args) throws Exception {
+        SyncJobs jobs = new SyncJobs();
+        check(jobs.start(true), "FoneSync starts");
+        java.util.concurrent.FutureTask<Boolean> camera = new java.util.concurrent.FutureTask<>(() -> jobs.start(false));
+        new Thread(camera).start();
+        check(camera.get() && jobs.active(true), "Camera job can run during FoneSync");
+        check(!jobs.start(false) && !jobs.start(true), "Busy libraries signal retry");
+        jobs.finish(false);
+        check(jobs.start(false) && jobs.active(true), "Pending photo can retry before documents finish");
+        jobs.finish(false);
+        jobs.finish(true);
+        check(SyncJobs.overlaps("/Photo", "/photo/DCIM/") && !SyncJobs.overlaps("/Photo", "/Photos"),
+                "Overlapping roots are distinguished from sibling folders");
         long day = 86400000L, now = 100 * day;
         check(MediaCheckPolicy.due(0, now), "New media needs checking");
         check(!MediaCheckPolicy.due(now - 29 * day, now), "Recent media check is current");
@@ -126,6 +140,12 @@ public class SyncSimulation {
         samsung.write("Pictures/b.jpg", "second");
         samsung.write("Pictures/c.jpg", "third");
         samsung.sync();
+        check(samsung.transfers.equals(java.util.Collections.nCopies(3, "upload")), "Three completed uploads");
+        Device otherPhone = new Device(base, "otherPhone", imported);
+        otherPhone.sync();
+        check(otherPhone.transfers.equals(java.util.Collections.nCopies(3, "download")), "Three completed downloads");
+        otherPhone.sync();
+        check(otherPhone.transfers.isEmpty(), "Empty scan leaves transfer times unchanged");
         Files.delete(new File(samsung.root, "DCIM/a.jpg").toPath());
         imported.trash("Pictures/b.jpg");
         samsung.write("Pictures/c.jpg", "changed");
