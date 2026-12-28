@@ -36,7 +36,8 @@ public class SyncSettingsActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener refresh = (p, k) -> runOnUiThread(this::render);
 
     private final java.util.List<Runnable> summaries = new java.util.ArrayList<>();
-    private TextView statusIcon;
+    private TextView statusIcon, fileStatus;
+    private android.widget.ProgressBar photoBar, fileBar;
 
     private void reviewDeletes() { DeletionReview.show(this, false); }
 
@@ -65,7 +66,17 @@ public class SyncSettingsActivity extends Activity {
         status = Ui.label(this, "", 14, Ui.text(this), false);
         status.setPadding(dp(14), 0, 0, 0);
         status.setLineSpacing(0, 1.15f);
-        row.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout indicators = new LinearLayout(this);
+        indicators.setOrientation(LinearLayout.VERTICAL);
+        indicators.addView(status);
+        photoBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        indicators.addView(photoBar);
+        fileStatus = Ui.label(this, "", 14, Ui.text(this), false);
+        fileStatus.setPadding(status.getPaddingLeft(), dp(10), 0, 0);
+        indicators.addView(fileStatus);
+        fileBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        indicators.addView(fileBar);
+        row.addView(indicators, new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(row);
         LinearLayout btns = new LinearLayout(this);
         btns.setPadding(0, dp(14), 0, 0);
@@ -516,20 +527,21 @@ public class SyncSettingsActivity extends Activity {
     private void render() {
         boolean files = android.os.Environment.isExternalStorageManager();
         access.setText(files ? "✓ PhotoSync can show, add and delete photos." : "Needed so PhotoSync can show, add and delete photos.");
-        String prog = prefs.getString("progress", "");
-        String st = prefs.getString("status", "Not synced yet");
-        boolean bad = prefs.getBoolean("health_warning", false) || st.contains("failed") || st.contains("paused") || st.contains("needs") || !files;
-        boolean busy = !prog.isEmpty() && System.currentTimeMillis() - prefs.getLong("progress_at", 0) < 15 * 60_000;
-        if (busy) {
-            statusIcon.setText("⟳"); statusIcon.setBackground(Ui.pill(Ui.ACCENT, dp(999)));
-            status.setText(prog);
-        } else {
-            statusIcon.setText(bad ? "!" : "✓");
-            statusIcon.setBackground(Ui.pill(bad ? 0xFFE5484D : Ui.SYNC_GREEN, dp(999)));
-            status.setText((files ? st : "Allow file access below first")
-                    + (prefs.getBoolean("enabled", false) ? "" : "\nAutomatic sync is off")
-                    + (Prefs.googleOn(this) && !prefs.getBoolean("signed_in", false) ? "\nNot signed in to Google Drive yet" : ""));
-        }
+        String st = SyncWorker.display(this, false);
+        boolean showFiles = Prefs.filesOn(this);
+        String docs = showFiles ? SyncWorker.display(this, true) : "";
+        boolean bad = !files || prefs.getBoolean("health_warning", false)
+                || (showFiles && prefs.getBoolean("health_warning_files", false))
+                || (st + docs).toLowerCase(java.util.Locale.ROOT).matches("(?s).*(failed|paused|needs).*");
+        boolean busy = updateBar(photoBar, false);
+        if (updateBar(fileBar, true)) busy = true;
+        statusIcon.setText(bad ? "!" : busy ? "⟳" : "✓");
+        statusIcon.setBackground(Ui.pill(bad ? 0xFFE5484D : busy ? Ui.ACCENT : Ui.SYNC_GREEN, dp(999)));
+        status.setText((files ? "PhotoSync · " + st : "Allow file access below first")
+                + (prefs.getBoolean("enabled", false) ? "" : "\nAutomatic sync is off")
+                + (Prefs.googleOn(this) && !prefs.getBoolean("signed_in", false) ? "\nNot signed in to Google Drive yet" : ""));
+        fileStatus.setVisibility(showFiles ? View.VISIBLE : View.GONE);
+        fileStatus.setText("FoneSync · " + docs);
         String l = prefs.getString("log", "");
         String[] lines = l.split("\n");
         if (lines.length > 150) l = "… (older lines hidden)\n" + String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 150, lines.length));
@@ -540,11 +552,34 @@ public class SyncSettingsActivity extends Activity {
             long last = prefs.getLong("last_ok_" + keys[i], 0);
             if (last > 0) health.append(names[i]).append(" · Last successful sync ")
                     .append(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(last))).append("\n");
+            for (String direction : new String[]{"upload", "download"}) {
+                long time = prefs.getLong("last_" + direction + "_" + keys[i], 0);
+                if (time > 0) health.append(names[i]).append(" · Last successful ").append(direction)
+                        .append(" ").append(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(time))).append("\n");
+            }
         }
+        if (showFiles) health.append(prefs.getString("media_details_files", "")).append("\n");
         String details = prefs.getString("media_details", "");
         if (!details.isEmpty()) health.append(details).append("\n");
         log.setText(health.append(l).toString());
         refreshSummaries();
+    }
+
+    private boolean updateBar(android.widget.ProgressBar bar, boolean files) {
+        String suffix = files ? "_files" : "";
+        android.content.SharedPreferences p = Prefs.get(this);
+        boolean live = (!files || Prefs.filesOn(this)) && SyncWorker.active(this, files)
+                && !p.getString("progress" + suffix, "").isEmpty();
+        bar.setVisibility(live ? View.VISIBLE : View.GONE);
+        if (live) {
+            int total = p.getInt("progress_total" + suffix, 0);
+            bar.setIndeterminate(total <= 0);
+            if (total > 0) {
+                bar.setMax(total);
+                bar.setProgress(p.getInt("progress_count" + suffix, 0));
+            }
+        }
+        return live;
     }
 
     private void refreshSummaries() { for (Runnable r : summaries) r.run(); }

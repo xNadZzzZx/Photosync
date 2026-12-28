@@ -11,9 +11,10 @@ public final class SyncNotificationReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context context, Intent intent) {
         if (!ACTION_DISMISS.equals(intent.getAction())) return;
+        String suffix = intent.getBooleanExtra("files", false) ? "_files" : "";
         String run = intent.getStringExtra("run");
         SharedPreferences p = Prefs.get(context);
-        if (run != null && !run.isEmpty() && run.equals(p.getString(SyncWorker.PROGRESS_ACTIVE, "")))
-            p.edit().putString(SyncWorker.PROGRESS_DISMISSED, run).apply();
+        if (run != null && !run.isEmpty() && run.equals(p.getString(SyncWorker.PROGRESS_ACTIVE + suffix, "")))
+            p.edit().putString(SyncWorker.PROGRESS_DISMISSED + suffix, run).apply();
     }
 }

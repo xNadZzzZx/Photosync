@@ -31,6 +31,11 @@ public final class NasVerification {
         Files.writeString(file.toPath(), "good");
         try {
             nas.listAll();
+            if (args[2].equals("roundtrip")) {
+                nas.enableActivity("0123456789abcdef0123456789abcdef", "Phone");
+                nas.publishActivity();
+                nas.publishActivity();
+            }
             if (args[2].equals("upload")) {
                 reject(() -> nas.upload(file, "photo.jpg", file.lastModified()));
                 if (nas.entry("photo.jpg") != null) throw new AssertionError("Bad upload cached");

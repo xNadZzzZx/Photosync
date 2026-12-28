@@ -76,6 +76,12 @@ Migration mode is off by default. It affects both PhotoSync and FoneSync on the 
 4. On Windows pause background sync and open **Sync & activity → Review duplicates**. This read-only report compares nonempty files across the PC and enabled NAS libraries. It streams same-size candidates to calculate SHA-256, which can use considerable bandwidth. Identical mirrored paths count once. Hidden files, links and trash are skipped. Android's **Clean up → Exact copies** reviews local gallery files.
 5. After every device has imported, run another pass and review conflicts and errors. Disable migration mode on each device before intentional deletions. Preview again before resuming normal two-way sync. A deletion can propagate to other devices once normal sync resumes.
 
+## Checking Android transfers
+
+**Sync and settings** shows PhotoSync and FoneSync separately. With automatic sync enabled, Android media changes queue a photo scan even during a document transfer. Android controls when work starts, including network and battery limits. **Sync now** requests both enabled libraries. Keep their folders separate on the phone and on each destination. FoneSync pauses if the folders overlap.
+
+The activity log shows the last completed upload and download per destination from this update onward. Previews and scans with no transfers leave those times unchanged. To test, take a photo while FoneSync is busy, check the PhotoSync NAS upload time, then open the new file in the corresponding NAS camera folder.
+
 ## FoneSync: any folders, any files
 
 Besides photos, PhotoSync can keep **whole folders of any files** (Download, Documents, ESign, …) the same on the phone, the NAS and the PC, checked by fingerprint (SHA-256 / MD5) exactly like the photos, two-way, with the same safety nets (Recycle bins, shared file list, deleted-file notes, mass-delete pause).
