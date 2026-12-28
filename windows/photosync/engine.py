@@ -166,6 +166,23 @@ def _detect_moves(actions: list[Action], local: dict[str, Entry],
     return [a for a in out if a.kind != "_drop"]
 
 
+def migration_plan(local, remote):
+    """Merge as a first sync. No historical deletion, move, or one-sided edit wins."""
+    actions = plan(local, remote, {})
+    occupied = {p.casefold() for p in set(local) | set(remote)}
+    for action in actions:
+        if action.kind == "conflict":
+            number = 1
+            while True:
+                dest = conflict_name(action.path, "import", str(number))
+                number += 1
+                if dest.casefold() not in occupied:
+                    occupied.add(dest.casefold())
+                    action.dest = dest
+                    break
+    return actions
+
+
 def conflict_name(path: str, device: str, stamp: str) -> str:
     d, base = posixpath.split(path)
     stem, ext = posixpath.splitext(base)
@@ -210,12 +227,18 @@ def deletion_token(actions, local, remote, scope):
 
 
 def execute(actions: list[Action], local, remote, state, device: str,
-            stamp: str, log: Callable[[str], None] = print) -> dict[str, int]:
+            stamp: str, log: Callable[[str], None] = print, progress=None) -> dict[str, int]:
     """Apply actions. `local`/`remote` follow the LocalFS / Remote interfaces;
     state is updated after every successful step so an interruption is safe.
     The state stores the local file's SHA-256 and MD5."""
     counts: dict[str, int] = {}
 
+    def notify(event, action, size=0):
+        if progress is not None:
+            try:
+                progress(event, action, size)
+            except Exception:
+                pass  # status reporting must never change sync behavior
     def check_remote(path, expected):
         if hasattr(remote, "assert_current"):
             remote.assert_current(path, expected)
@@ -227,6 +250,7 @@ def execute(actions: list[Action], local, remote, state, device: str,
         if not same_content(e, r):
             raise IOError("hash mismatch after upload")
         state.set(path, e.hash, e.md5)
+        notify("uploaded", a, e.size)
 
     def download(path):
         r = remote.entry(path)
@@ -236,6 +260,7 @@ def execute(actions: list[Action], local, remote, state, device: str,
             r = remote.entry(path)          # a remote may only learn the fingerprint while downloading
             e = local.finish_download(tmp, path, r)
             state.set(path, e.hash, e.md5)
+            notify("downloaded", a, e.size)
         finally:
             # Remove only this transfer's staging file; the destination is never unlinked.
             try:
@@ -244,6 +269,7 @@ def execute(actions: list[Action], local, remote, state, device: str,
                 pass
 
     for a in actions:
+        notify("begin", a)
         try:
             relative(a.path)
             if a.dest is not None:
@@ -278,17 +304,19 @@ def execute(actions: list[Action], local, remote, state, device: str,
                 e = local.entry(a.dest)
                 state.set(a.dest, e.hash, e.md5)
             elif a.kind == "conflict":
-                new = conflict_name(a.path, device, stamp + "-" + uuid.uuid4().hex[:12])
+                new = a.dest or conflict_name(a.path, device, stamp + "-" + uuid.uuid4().hex[:12])
                 local.move(a.path, new)
                 upload(new)
                 download(a.path)
             elif a.kind == "forget":
                 state.remove(a.path)
             counts[a.kind] = counts.get(a.kind, 0) + 1
+            notify("done", a)
             if a.kind not in ("record", "forget"):
                 log(f"{a.kind}: {a.path}" + (f" -> {a.dest}" if a.dest else "") + f"  ({a.reason})")
         except Exception as ex:  # keep going with other files
             counts["errors"] = counts.get("errors", 0) + 1
+            notify("error", a)
             log(f"ERROR {a.kind} {a.path}: {ex}")
     state.commit()
     return counts

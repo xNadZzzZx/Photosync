@@ -197,6 +197,24 @@ public final class Sync {
         }
     }
 
+    /** Treat both libraries as new. Preserve distinct versions even when we have sync history. */
+    public static List<Action> migrationPlan(Map<String, Entry> local, Map<String, Entry> remote) {
+        List<Action> actions = plan(local, remote, Collections.emptyMap(), Collections.emptyMap());
+        Set<String> occupied = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        occupied.addAll(local.keySet());
+        occupied.addAll(remote.keySet());
+        for (int i = 0; i < actions.size(); i++) {
+            Action a = actions.get(i);
+            if (!a.kind.equals("conflict")) continue;
+            int number = 1;
+            String dest;
+            do { dest = conflictName(a.path, "import", Integer.toString(number++)); }
+            while (!occupied.add(dest));
+            actions.set(i, new Action(a.kind, a.path, dest, a.reason));
+        }
+        return actions;
+    }
+
     public static String conflictName(String path, String device, String stamp) {
         int slash = path.lastIndexOf('/');
         String dir = slash >= 0 ? path.substring(0, slash + 1) : "";
@@ -309,7 +327,7 @@ public final class Sync {
                         Entry e = local.entry(a.dest); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "conflict": {
-                        String renamed = conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
+                        String renamed = a.dest != null ? a.dest : conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
                         local.move(a.path, renamed);
                         upload(local, remote, state, renamed);
                         download(local, remote, state, a.path);

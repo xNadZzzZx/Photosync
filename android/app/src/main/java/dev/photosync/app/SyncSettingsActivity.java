@@ -180,6 +180,14 @@ public class SyncSettingsActivity extends Activity {
         });
         c.addView(keep, wrap());
 
+        c = section(col, "📥", "Migration", () -> prefs.getBoolean("migration_mode", false) ? "On · keeping both copies" : "Off");
+        CompoundButton migration = toggle(c, "Merge libraries without syncing deletions", prefs.getBoolean("migration_mode", false));
+        small(c, "Applies to PhotoSync and FoneSync on this device from the next pass. Missing files are copied back. Different versions are kept. Allow space for full downloads. Turn off after all devices finish importing.");
+        migration.setOnCheckedChangeListener((btn, on) -> {
+            prefs.edit().putBoolean("migration_mode", on).apply();
+            refreshSummaries();
+        });
+
         // ---- When to sync
         c = section(col, "⏱", "When to sync", () -> (prefs.getBoolean("enabled", false) ? "Automatic" : "Automatic sync is off")
                 + " · " + (prefs.getBoolean("roaming", false) ? "Wi-Fi, mobile data and roaming"
@@ -510,7 +518,7 @@ public class SyncSettingsActivity extends Activity {
         access.setText(files ? "✓ PhotoSync can show, add and delete photos." : "Needed so PhotoSync can show, add and delete photos.");
         String prog = prefs.getString("progress", "");
         String st = prefs.getString("status", "Not synced yet");
-        boolean bad = st.contains("failed") || st.contains("paused") || st.contains("needs") || !files;
+        boolean bad = prefs.getBoolean("health_warning", false) || st.contains("failed") || st.contains("paused") || st.contains("needs") || !files;
         boolean busy = !prog.isEmpty() && System.currentTimeMillis() - prefs.getLong("progress_at", 0) < 15 * 60_000;
         if (busy) {
             statusIcon.setText("⟳"); statusIcon.setBackground(Ui.pill(Ui.ACCENT, dp(999)));
@@ -525,7 +533,17 @@ public class SyncSettingsActivity extends Activity {
         String l = prefs.getString("log", "");
         String[] lines = l.split("\n");
         if (lines.length > 150) l = "… (older lines hidden)\n" + String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 150, lines.length));
-        log.setText(l);
+        StringBuilder health = new StringBuilder();
+        String[] keys = {"nas", "google", "nasfiles", "drivefiles"};
+        String[] names = {"PhotoSync NAS", "PhotoSync Drive", "FoneSync NAS", "FoneSync Drive"};
+        for (int i = 0; i < keys.length; i++) {
+            long last = prefs.getLong("last_ok_" + keys[i], 0);
+            if (last > 0) health.append(names[i]).append(" · Last successful sync ")
+                    .append(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(last))).append("\n");
+        }
+        String details = prefs.getString("media_details", "");
+        if (!details.isEmpty()) health.append(details).append("\n");
+        log.setText(health.append(l).toString());
         refreshSummaries();
     }
 

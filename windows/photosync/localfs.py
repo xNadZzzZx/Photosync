@@ -41,6 +41,8 @@ class LocalFS:
     def abspath(self, rel: str) -> str:
         return safe_join(self.root, rel)
 
+    migration_mode = False
+
     def scan(self) -> dict:
         if not os.path.isdir(self.root):
             raise FileNotFoundError(f"Sync folder not found: {self.root}")
@@ -66,7 +68,7 @@ class LocalFS:
                     st = os.lstat(full)
                     if redirected(st) or not stat.S_ISREG(st.st_mode):
                         raise OSError(f"Not a regular file: {full}")
-                    hashes = self.state.cached_hash(rel, st.st_size, st.st_mtime_ns)
+                    hashes = None if self.migration_mode else self.state.cached_hash(rel, st.st_size, st.st_mtime_ns)
                     if hashes is None:
                         hashes = hash_file(full)
                         after = os.lstat(full)
@@ -130,12 +132,20 @@ class LocalFS:
             os.utime(tmp, (remote.mtime, remote.mtime))
         dest = self.abspath(rel)
         self.assert_current(rel)
-        os.replace(tmp, dest)
+        self._place(tmp, dest)
         st = os.stat(dest)
         self.state.cache_hash(rel, st.st_size, st.st_mtime_ns, sha, md5)
         e = Entry(sha, st.st_size, st.st_mtime, md5=md5)
         self.entries[rel] = e
         return e
+
+    def _place(self, src, dest):
+        if self.migration_mode:
+            if os.path.lexists(dest):
+                raise FileExistsError(f"File appeared during migration: {dest}")
+            os.rename(src, dest)  # Windows refuses to replace an existing destination
+        else:
+            os.replace(src, dest)
 
     def move(self, src: str, dst: str):
         s, d = self.abspath(src), self.abspath(dst)

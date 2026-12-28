@@ -109,6 +109,19 @@ class DesktopTest(unittest.TestCase):
             window=Window(cli,self.app)
             window.show()
             try:
+                with patch.object(cli, "background_pid", return_value=None), patch.object(cli, "make_nas") as nas:
+                    nas.return_value.inventory.return_value=[]
+                    window.verify_everything()
+                    self.wait_for(lambda:not window.busy)
+                    self.assertIn("Missing on NAS · DCIM/Camera/phone.jpg",window.log_view.toPlainText())
+                    self.assertIn("Missing on NAS · Documents/Projects/note.txt",window.log_view.toPlainText())
+                    self.assertEqual(nas.return_value.logout.call_count,2)
+                    window.review_duplicates()
+                    self.wait_for(lambda:not window.busy)
+                    self.assertIn("0 exact duplicate groups",window.log_view.toPlainText())
+                    self.assertFalse(window.fields["migration_mode"].isChecked())
+                    window.fields["migration_mode"].setChecked(True)
+                    self.assertTrue(window.collect()[0]["migration_mode"])
                 self.wait_for(lambda:len(window.gallery.items)==1)
                 self.assertEqual(window.gallery.items[0].relative,"DCIM/Camera/phone.jpg")
                 self.assertFalse(window.nav["Pictures"].icon().isNull())
@@ -328,6 +341,32 @@ class DesktopTest(unittest.TestCase):
                 window.toggle_theme()
                 self.assertNotEqual(window.dark,old_dark)
                 self.assertEqual(cli.load_config()["nas_folder"],"/PhotoSync")
+                from photosync.progress import Progress, FILE
+                p=Progress([("NAS","nas",None),("FoneSync (NAS)","nasfiles",None)],
+                    lambda data:cli.atomic_json(os.path.join(cli.APP_DIR,FILE),data))
+                p.plan("nas",{"photo.jpg":Entry("p",size=100)}, {}, [])
+                p.finish_target("nas","complete")
+                action=Action("download","note.txt")
+                p.plan("nasfiles",{}, {"note.txt":Entry("n",size=200)},[action])
+                p.event("nasfiles","downloaded",action,200)
+                p.event("nasfiles","done",action)
+                p.finish_target("nasfiles","complete")
+                p.finish()
+                window.refresh_progress()
+                count,bar,detail=window.progress_groups["FoneSync"]
+                self.assertIn("1 / 1",count.text())
+                self.assertIn("200 B",detail.text())
+                self.assertEqual(bar.value(),100)
+                cli.atomic_json(os.path.join(cli.APP_DIR,"sync-health.json"),
+                                {"time":1234567,"targets":{"nas":{"label":"NAS","status":"complete","success":1234567}},
+                                 "issues":["PhotoSync · DCIM/damaged.jpg · Unreadable or unsupported media"],
+                                 "libraries":["PhotoSync"],"total":3,"pending":1,"message":"Review media"})
+                window.refresh_status()
+                self.wait_for(lambda:"1 pending" in window.health_summary.text())
+                window.show_health()
+                self.assertIn("damaged.jpg",window.log_view.toPlainText())
+                self.assertIn("Last success",window.log_view.toPlainText())
+
             finally:
                 window.close()
                 self.app.processEvents()

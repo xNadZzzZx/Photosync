@@ -1,6 +1,7 @@
 """End-to-end: the real `photosync sync` code path against the simulated NAS,
 plus one unreachable target that must not stop the other."""
 import importlib
+import json
 import os
 import shutil
 import sys
@@ -83,14 +84,66 @@ class CliTest(unittest.TestCase):
             # Google has no key/sign-in here, so it fails - the NAS must still sync
             cli.sync_once(cfg)
             self.assertIn("/photo/PhotoSync/DCIM/Camera/a.jpg", F.FILES)
+            progress_path = os.path.join(cli.APP_DIR, "sync-progress.json")
+            with open(progress_path, encoding="utf-8") as f:
+                progress = json.load(f)
+            self.assertEqual(progress["status"], "incomplete")
+            self.assertEqual(progress["targets"]["google"]["status"], "error")
+            self.assertEqual(progress["targets"]["nas"]["status"], "complete")
+            self.assertEqual(progress["targets"]["nas"]["completed"], 1)
+            self.assertEqual(progress["targets"]["nas"]["uploaded"], len(b"photo a"))
+            health_path = os.path.join(cli.APP_DIR, "sync-health.json")
+            with open(health_path, encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual(len(report["issues"]), 1)  # intentionally invalid JPEG
+            self.assertTrue(report["targets"]["nas"]["success"])
+            self.assertIsNone(report["targets"]["google"]["success"])
             F.FILES["/photo/PhotoSync/DCIM/Camera/b.jpg"] = {"data": b"from phone", "mtime": 1700000000}
             cli.sync_once(cfg)
             with open(os.path.join(pc, "DCIM", "Camera", "b.jpg"), "rb") as f:
                 self.assertEqual(f.read(), b"from phone")
             self.assertEqual(int(os.path.getmtime(os.path.join(pc, "DCIM", "Camera", "b.jpg"))), 1700000000)
-            log = open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8").read()
+            with open(progress_path, encoding="utf-8") as f:
+                progress = json.load(f)
+            nas = progress["targets"]["nas"]
+            self.assertEqual(nas["matching"], 1)
+            self.assertEqual(nas["planned"], 1)
+            self.assertEqual(nas["completed"], 1)
+            self.assertEqual(nas["downloaded"], len(b"from phone"))
+            with open(health_path, encoding="utf-8") as f:
+                before_preview = f.read()
+            cli.sync_once(cfg, dry_run=True, preview_log=lambda _: None)
+            with open(health_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), before_preview)
+            with open(progress_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), progress)
+            with open(os.path.join(cli.APP_DIR, "photosync.log"), encoding="utf-8") as log_file:
+                log = log_file.read()
             self.assertIn("[Google Drive] sync failed", log)
             self.assertIn("[NAS] upload: DCIM/Camera/a.jpg", log)
+            # Both paths have sync history. Migration must restore each missing side.
+            cfg.update(migration_mode=True, google_enabled=False)
+            os.remove(os.path.join(pc, "DCIM", "Camera", "a.jpg"))
+            F.FILES.pop("/photo/PhotoSync/DCIM/Camera/b.jpg")
+            lines = []
+            cli.sync_once(cfg, dry_run=True, preview_log=lines.append)
+            self.assertIn("Migration mode", "".join(lines))
+            self.assertFalse(any("delete_" in line for line in lines))
+            cli.sync_once(cfg)
+            self.assertEqual(F.FILES["/photo/PhotoSync/DCIM/Camera/b.jpg"]["data"], b"from phone")
+            with open(os.path.join(pc, "DCIM", "Camera", "a.jpg"), "rb") as f:
+                self.assertEqual(f.read(), b"photo a")
+            cfg["migration_mode"] = False
+            cli.sync_once(cfg)
+            with open(progress_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["targets"]["nas"]["planned"], 0)
+            # Existing index and cache both describe the old bytes.
+            F.FILES["/photo/PhotoSync/DCIM/Camera/a.jpg"]["data"] = b"photo z"
+            cfg["migration_mode"] = True
+            cli.sync_once(cfg)
+            self.assertEqual(F.FILES["/photo/PhotoSync/DCIM/Camera/a (conflict import 1).jpg"]["data"], b"photo a")
+            with open(os.path.join(pc, "DCIM", "Camera", "a.jpg"), "rb") as f:
+                self.assertEqual(f.read(), b"photo z")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

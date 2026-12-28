@@ -25,6 +25,7 @@ public class LocalFolder implements Sync.Local {
     private final Sync.StateStore state;
     private final Changed onChanged;   // lets Android tell the Gallery about changes
     private final Map<String, Sync.Entry> entries = new HashMap<>();
+    public boolean migrationMode;
 
     public LocalFolder(Map<String, File> roots, File trashRoot, Sync.StateStore state, Changed onChanged) {
         this.roots = new LinkedHashMap<>(roots); this.trashRoot = trashRoot; this.state = state; this.onChanged = onChanged;
@@ -35,6 +36,8 @@ public class LocalFolder implements Sync.Local {
     }
 
     public Set<String> names() { return roots.keySet(); }
+
+    public Map<String, Sync.Entry> localEntries() { return Collections.unmodifiableMap(entries); }
 
     public static boolean skipped(String name) {
         String n = name.toLowerCase(Locale.ROOT);
@@ -84,7 +87,7 @@ public class LocalFolder implements Sync.Local {
             if (before.isDirectory()) { walk(f, rel + "/"); continue; }
             if (!before.isRegularFile()) throw new IOException("Incomplete local scan: not a regular file: " + f);
             long size = before.size(), mt = before.lastModifiedTime().toMillis();
-            String[] h = state.cachedHash(rel, size, mt);
+            String[] h = migrationMode ? null : state.cachedHash(rel, size, mt);
             if (h == null) {
                 h = hash(f);
                 BasicFileAttributes after = Files.readAttributes(f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -151,6 +154,13 @@ public class LocalFolder implements Sync.Local {
         return File.createTempFile(".photosync-", TEMP_SUFFIX, parent);
     }
 
+    /** Online-only originals may come from an older cache. Never trust their length alone. */
+    public static boolean matchesOriginal(File file, Sync.Entry expected) throws IOException {
+        if (!file.isFile() || file.length() != expected.size) return false;
+        String[] h = hash(file);
+        return Sync.sameContent(new Sync.Entry(h[0], file.length(), 0, null, h[1]), expected);
+    }
+
     @Override public Sync.Entry finishDownload(File tmp, String path, Sync.Entry remote) throws IOException {
         String[] h = hash(tmp);
         if (!Sync.sameContent(new Sync.Entry(h[0], 0, 0, null, h[1]), remote)) {
@@ -162,7 +172,8 @@ public class LocalFolder implements Sync.Local {
         assertCurrent(path);
         // A single atomic rename: never unlink the original first. If the filesystem
         // cannot do this, fail safely instead of falling back to delete + rename.
-        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        if (migrationMode) Files.move(tmp.toPath(), dest.toPath());
+            else Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         state.cacheHash(path, dest.length(), dest.lastModified(), h[0], h[1]);
         Sync.Entry e = new Sync.Entry(h[0], dest.length(), dest.lastModified(), null, h[1]);
         entries.put(path, e);

@@ -43,6 +43,8 @@ def stylesheet(dark=True):
     QCheckBox::indicator:hover {{ border-color:#60a5fa; }}
     QCheckBox::indicator:checked {{ background:#3e7bfa; border:3px solid #BBD9FF; }}
     QCheckBox::indicator:disabled {{ background:{bar}; border-color:{line}; }}
+    QProgressBar {{ background:{line}; border:0; border-radius:4px; }}
+    QProgressBar::chunk {{ background:#3e7bfa; border-radius:4px; }}
     QSlider::groove:horizontal {{ background:{line}; height:4px; border-radius:2px; }}
     QSlider::handle:horizontal {{ background:#3e7bfa; width:15px; margin:-6px 0; border-radius:7px; }}
     QScrollArea, QScrollArea > QWidget > QWidget {{ border:0; background:{bg}; }}

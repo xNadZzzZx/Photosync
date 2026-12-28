@@ -486,6 +486,7 @@ public class NasClient implements Sync.Remote {
         List<Object[]> todo = new ArrayList<>();
         Map<String, String[]> idx = null;
         for (Object[] x : found) {
+            if (migrationMode) { todo.add(x); continue; }
             String rel = (String) x[0];
             String m = cache == null ? null : cache.remoteMd5(rel, (Long) x[1], (Long) x[2]);
             if (m == null) {
@@ -544,6 +545,8 @@ public class NasClient implements Sync.Remote {
         if (file.length() != size || file.lastModified() != originalMtime)
             throw new IOException("Local file changed while preparing upload: " + rel);
         Sync.Entry previous = entries.get(rel);
+        if (migrationMode && previous != null)
+            throw new NasException("Migration cannot overwrite " + rel, 0);
         if (previous != null) assertCurrent(rel, previous);
         // Invalidate the old fingerprint before writing: an unsuccessful upload may have changed the remote.
         if (cache != null) cache.forgetRemote(rel);
@@ -618,6 +621,7 @@ public class NasClient implements Sync.Remote {
     private boolean indexChanged;
     /** Paths this device has or synced before: only those need a fingerprint before planning (null = all). */
     public Set<String> known;
+    public boolean migrationMode;
     private static boolean wroteIndex;      // written at least once since the app started
 
     /** rel -> {size, md5, unix time} of files deleted (into the NAS Recycle Bin), from all devices. */
@@ -690,6 +694,13 @@ public class NasClient implements Sync.Remote {
                 wroteIndex = true;
             } finally { tmp.delete(); }
         } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
+    void verifyBeforeOffload(File file, Sync.Entry scanned, Sync.Entry remote) throws IOException {
+        String stored = md5Of(remote.id);
+        if (file.length() != scanned.size || scanned.size != remote.size ||
+                !stored.equals(scanned.md5) || !stored.equals(localMd5(file)))
+            throw new NasException("NAS or local file changed; keeping original", 0);
     }
 
     /** Advisory per-installation metadata, separate from the shared fingerprint index. */
@@ -814,11 +825,14 @@ public class NasClient implements Sync.Remote {
                 byte[] buf = new byte[1 << 16];
                 for (int n; (n = in.read(buf)) > 0; ) { md.update(buf, 0, n); out.write(buf, 0, n); }
             }
-            if (e.md5 == null) {                     // fingerprint learned while downloading: remember it
-                if (dest.length() != e.size) throw new NasException("Download from NAS incomplete", 0);
-                StringBuilder sb = new StringBuilder();
-                for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
-                String md5 = sb.toString(), rel = e.id.substring(folder.length() + 1);
+            if (dest.length() != e.size) throw new NasException("Download from NAS incomplete", 0);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+            String md5 = sb.toString();
+            if (!md5.equals(md5Of(e.id)) || (e.md5 != null && !md5.equals(e.md5)))
+                throw new NasException("NAS download checksum mismatch", 0);
+            if (e.md5 == null) {
+                String rel = e.id.substring(folder.length() + 1);
                 if (cache != null) cache.cacheRemoteMd5(rel, e.size, e.mtimeMs / 1000, md5);
                 entries.put(rel, new Sync.Entry("md5:" + md5, e.size, e.mtimeMs, e.id, md5));
                 indexChanged = true;

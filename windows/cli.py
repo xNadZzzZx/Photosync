@@ -53,14 +53,15 @@ def _console():
 sys.path.insert(0, HERE)
 from photosync.device_activity import valid_id  # noqa: E402
 from photosync.deletion_review import deletion_review, preview_action, target_name  # noqa: E402
-from photosync.engine import (plan, execute, check_safety, skip_deleted, MassDeleteError,
+from photosync.engine import (plan, migration_plan, execute, check_safety, skip_deleted, MassDeleteError,
                               deletion_count, deletion_token)  # noqa: E402
 from photosync.state import State  # noqa: E402
+from photosync.progress import Progress, FILE as PROGRESS_FILE  # noqa: E402
 from photosync.localfs import LocalFS  # noqa: E402
 from photosync.drive import Auth, Drive, DriveError  # noqa: E402
 from photosync.nas import Nas, NasError, NeedOtp  # noqa: E402
 from photosync.proton import Proton, ProtonError, find_cli  # noqa: E402
-from photosync import secret, album_styles  # noqa: E402
+from photosync import secret, health, album_styles  # noqa: E402
 from photosync.version import VERSION  # noqa: E402
 
 DEFAULT_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "PhotoSync")
@@ -132,6 +133,7 @@ DEFAULTS = {
     "google_enabled": True,
     "drive_folder": "PhotoSync",
     "nas_enabled": False,
+    "migration_mode": False,
     "nas_quickconnect_id": "",
     "nas_lan_url": "",
     "nas_user": "",
@@ -470,8 +472,13 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
         db = State(os.path.join(APP_DIR, "state-sha256.db"))
         dbf = None                                          # FoneSync: its own folder and its own database
         blocked = []
+        selected = targets(cfg, db)
+        libraries = {}
+        notice = ""
+        progress = None if dry_run else Progress(selected, lambda data: atomic_json(os.path.join(APP_DIR, PROGRESS_FILE), data))
+        interrupted = True
         try:
-            for label, name, make in targets(cfg, db):
+            for label, name, make in selected:
                 files = name.endswith("files")
                 if files and dbf is None:
                     dbf = State(os.path.join(APP_DIR, "state-fonesync.db"))
@@ -479,6 +486,8 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                 ts = sdb.target(name)
                 remote = None
                 try:
+                    if progress:
+                        progress.stage(name, "scanning")
                     local = LocalFS(cfg["files_local_folder"] if files else cfg["local_folder"], sdb,
                                     os.path.join(APP_DIR, "trash-fonesync" if files else "trash"))
                     remote = make(ts)
@@ -488,15 +497,24 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         except Exception as e:
                             log.warning("Device activity unavailable: %s", e)
                     t0 = time.time()
+                    migration = cfg.get("migration_mode", False)
+                    local.migration_mode = migration
                     log.info("[%s] %s: checking local files", label, "Preview" if dry_run else "Sync")
                     L, S = local.scan(), ts.all()
+                    libraries["FoneSync" if files else "PhotoSync"] = local
+                    if isinstance(remote, Nas):
+                        remote.migration_mode = migration
+                    if progress:
+                        progress.stage(name, "listing")
                     if hasattr(remote, "known"):        # NAS: only files we have or had need a fingerprint first
                         remote.known = set(L) | set(S)
                     log.info("[%s] Checking remote files", label)
                     R = remote.list_all()
                     log.info("[%s] Compared %s local and %s remote files", label, len(L), len(R))
-                    actions = plan(L, R, S, ts.md5s())
-                    if hasattr(remote, "deleted_md5s") and any(a.kind == "upload" and a.path not in S for a in actions):
+                    if migration:
+                        (preview_log if dry_run else log.info)(f"[{label}] Migration mode · merging without deletions")
+                    actions = migration_plan(L, R) if migration else plan(L, R, S, ts.md5s())
+                    if not migration and hasattr(remote, "deleted_md5s") and any(a.kind == "upload" and a.path not in S for a in actions):
                         # photos deleted elsewhere: to this PC's Recycle bin, not uploaded again
                         actions = skip_deleted(actions, L, R, S, remote.deleted_md5s())
                     work = [a for a in actions if a.kind not in ("record", "forget")]
@@ -528,8 +546,15 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                         continue
                     if problem and not approved and not allow_mass_delete:
                         raise problem
+                    if progress:
+                        progress.plan(name, L, R, actions)
                     counts = execute(actions, local, remote, ts, cfg["device_name"].replace(" ", "-"),
-                                     time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"))
+                                     time.strftime("%Y%m%d-%H%M"), lambda m: log.info(f"[{label}] {m}"),
+                                     progress=(lambda event, action, size: progress.event(name, event, action, size)) if progress else None)
+                    if progress:
+                        errors = counts.get("errors", 0)
+                        progress.finish_target(name, "error" if errors else "complete",
+                                               "See activity log for failed operations." if errors else "", errors)
                     if name == "nas" and not counts.get("errors"):
                         try:
                             album_styles.sync_styles(sys.modules[__name__], cfg, remote)
@@ -540,19 +565,47 @@ def sync_once(cfg, dry_run=False, allow_mass_delete=False, preview_log=print,
                             f"{k} {v}" for k, v in sorted(counts.items()) if k not in ("record", "forget")))
                 except MassDeleteError as e:
                     blocked.append(f"{label}: {e}")
+                    if progress:
+                        progress.finish_target(name, "blocked", str(e))
                 except Exception as e:       # one target down (offline, Google blocked...) - keep the other going
                     log.warning(f"[{label}] sync failed, will retry: {e}")
+                    if progress:
+                        progress.finish_target(name, "error", "Target unavailable or synchronization failed. See activity log.", 1)
                     if dry_run:
                         preview_log(f"{label}: CHECK FAILED — {e}")
                 finally:
                     if hasattr(remote, "logout"):
                         remote.logout()
+            interrupted = False
         finally:
-            db.close()
-            if dbf is not None:
-                dbf.close()
+            try:
+                db.close()
+                if dbf is not None:
+                    dbf.close()
+            except BaseException:
+                interrupted = True
+                raise
+            finally:
+                if progress:
+                    if not interrupted:
+                        progress.data["checking_media"] = True
+                        progress.publish(True)
+                        try:
+                            report, notice = health.update(APP_DIR, progress.data, libraries, atomic_json)
+                            if report["message"]:
+                                log.warning(report["message"])
+                        except Exception as exc:
+                            log.warning("Health check incomplete: %s", exc)
+                            notice = "Health check incomplete. Check the activity log."
+                            progress.data["health_error"] = True
+                        finally:
+                            progress.data["checking_media"] = False
+                    progress.finish(interrupted)
         if blocked:
-            raise MassDeleteError(" / ".join(blocked))
+            error = MassDeleteError(" / ".join(blocked))
+            error.notice = notice
+            raise error
+        return notice
 
 
 def cmd_sync(args):
@@ -574,13 +627,23 @@ def cmd_run(args):
     try:
         while not os.path.exists(STOP_FILE):
             cfg = load_config()
+            stop = False
             try:
-                sync_once(cfg)
+                notice = sync_once(cfg)
             except MassDeleteError as e:
                 log.warning(str(e) + " Background sync paused until you run it by hand.")
-                return
+                notice = getattr(e, "notice", "Synchronization paused.")
+                stop = True
             except Exception as e:
                 log.warning(f"Sync failed, will retry: {e}")
+                notice = "Synchronization failed. Check the activity log."
+            if notice and sys.platform == "win32":
+                try:
+                    health.desktop_alert(notice)
+                except Exception as exc:
+                    log.warning("Could not display notification: %s", exc)
+            if stop:
+                return
             deadline = time.monotonic() + max(1, cfg["interval_minutes"]) * 60
             while time.monotonic() < deadline and not os.path.exists(STOP_FILE):
                 time.sleep(1)

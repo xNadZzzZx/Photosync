@@ -1,17 +1,22 @@
 """Modern Windows shell, matching PhotoSync's Android palette and navigation."""
 import os
+import json
 from .activity_export import export_activity_text
 from datetime import datetime
-from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile,QSize
+from PySide6.QtCore import Qt,QSettings,QTimer,QLockFile,QSize,Signal
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QFileDialog,QFormLayout,QFrame,
     QHBoxLayout,QGridLayout,QInputDialog,QLabel,QLineEdit,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,QScrollArea,
-    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView)
+    QSpinBox,QStackedWidget,QTabWidget,QVBoxLayout,QWidget,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QProgressBar)
 from .qt_common import Tasks,stylesheet,title,button,nav_icon
 from .qt_gallery import Gallery,SECTIONS
 from .qt_files import FileBrowser
 from .device_activity import device_label
 from .branding import app_icon,set_windows_app_id
 from .desktop_settings import suggested_data_dir,validate_form,validate_storage,save_settings
+from .progress import FILE as PROGRESS_FILE, summarize
+from .file_browser_model import size_label
+from .verify import duplicate_report, verify_library
+from . import health
 
 ICONS={"Pictures":("🖼","#287BC5"),"Videos":("🎬","#8554CA"),"Favourites":("♥","#D84C76"),
        "Recently added":("◷","#178A94"),"Imported":("↓","#138C74"),"Albums":("📁","#C47D22"),
@@ -61,6 +66,7 @@ def deletion_confirmation(parent, review):
 
 
 class Window(QMainWindow):
+    verification_progress = Signal(str)
     def __init__(self,cli,app):
         super().__init__()
         self.cli,self.app=cli,app
@@ -121,6 +127,11 @@ class Window(QMainWindow):
         self.side_status.setWordWrap(True)
         self.side_status.setContentsMargins(10,8,8,5)
         side.addWidget(self.side_status)
+        self.side_progress=QProgressBar()
+        self.side_progress.setTextVisible(False)
+        self.side_progress.setFixedHeight(7)
+        self.side_progress.hide()
+        side.addWidget(self.side_progress)
         self.theme=button("☀  Light mode" if self.dark else "☾  Dark mode",self.toggle_theme)
         side.addWidget(self.theme)
         version=title("Version "+cli.VERSION,"Muted")
@@ -146,11 +157,12 @@ class Window(QMainWindow):
             self.stack.addWidget(p)
         right.addWidget(self.stack,1)
         self.status=title("Ready","Muted")
+        self.verification_progress.connect(self.status.setText)
         self.status.setWordWrap(True)
         right.addWidget(self.status)
         shell.addLayout(right,1)
         self.timer=QTimer(self)
-        self.timer.setInterval(3500)
+        self.timer.setInterval(2000)
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start()
         self.refresh_log()
@@ -232,6 +244,18 @@ class Window(QMainWindow):
         for i in range(3):
             actions.setColumnStretch(i,1)
         cl.addLayout(actions)
+        verify=button("Verify everything",self.verify_everything)
+        verify.setToolTip("Compare local files with Synology and decode local photos and videos. No files are changed.")
+        self.actions.append(verify)
+        review=button("Review duplicates",self.review_duplicates)
+        review.setToolTip("Read same-size candidates across your PC and Synology. This may transfer a lot of data. No files are deleted.")
+        self.actions.append(review)
+        checks=QHBoxLayout()
+        checks.addWidget(verify)
+        checks.addWidget(review)
+        checks.addWidget(button("Health report",self.show_health))
+        checks.addStretch()
+        cl.addLayout(checks)
         self.autostart=QCheckBox("Start PhotoSync at Windows sign-in")
         self.autostart.setChecked(True)
         try:
@@ -245,6 +269,32 @@ class Window(QMainWindow):
         self.actions.append(self.autostart)
         cl.addWidget(self.autostart)
         l.addWidget(card)
+        progress_card,pl=self.card("Synchronization progress")
+        self.progress_groups={}
+        for library in ("PhotoSync","FoneSync"):
+            heading=QHBoxLayout()
+            heading.addWidget(title(library,"Heading"))
+            count=title("No progress recorded","Muted")
+            heading.addStretch()
+            heading.addWidget(count)
+            pl.addLayout(heading)
+            bar=QProgressBar()
+            bar.setTextVisible(False)
+            bar.setFixedHeight(8)
+            bar.setRange(0,100)
+            bar.setValue(0)
+            pl.addWidget(bar)
+            detail=title("","Muted")
+            detail.setWordWrap(True)
+            pl.addWidget(detail)
+            self.progress_groups[library]=(count,bar,detail)
+        self.progress_detail=title("Progress is available after the next sync.","Muted")
+        self.progress_detail.setWordWrap(True)
+        pl.addWidget(self.progress_detail)
+        self.health_summary=title("Media checks start after sync.","Muted")
+        self.health_summary.setWordWrap(True)
+        pl.addWidget(self.health_summary)
+        l.addWidget(progress_card)
         log_card,log=self.card("Recent activity")
         self.log_view=QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -305,8 +355,103 @@ class Window(QMainWindow):
         def update(text):
             self.status_pending=False
             self.side_status.setText(text)
-            self.bg.setText(text)
+            self.bg.setText(text+(" · Migration mode on" if self.cfg.get("migration_mode") else ""))
+            self.refresh_progress()
+            report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+            if report:
+                self.health_summary.setText(self.health_text(report))
         self.status_tasks.submit(check,update,lambda _:update("Background status unavailable"))
+
+    def refresh_progress(self):
+        try:
+            with open(os.path.join(self.cli.APP_DIR,PROGRESS_FILE),encoding="utf-8") as f:
+                snap=json.load(f)
+            if snap.get("version")!=1:
+                raise ValueError("Unknown progress version")
+        except (OSError,ValueError,TypeError):
+            for count,bar,detail in self.progress_groups.values():
+                count.setText("No progress recorded")
+                bar.setRange(0,100)
+                bar.setValue(0)
+                detail.setText("")
+            self.progress_detail.setText("Progress will appear after the next synchronization.")
+            self.side_progress.hide()
+            return
+        active=snap.get("status")=="running" and os.path.exists(os.path.join(self.cli.APP_DIR,"sync.lock"))
+        for library,(count,bar,detail) in self.progress_groups.items():
+            data=summarize(snap,library)
+            if not data["enabled"]:
+                count.setText("Not enabled in this pass")
+                bar.setRange(0,100)
+                bar.setValue(0)
+                detail.setText("")
+                continue
+            total,done=data["planned"],data["completed"]
+            pending,failed=data["pending"],data["failed"]
+            if data["known"]:
+                count.setText(f"{done:,} / {total:,} changes · {pending:,} pending"+(f" · {failed:,} failed" if failed else ""))
+                bar.setRange(0,100)
+                ok=all(r["status"]=="complete" for r in data["rows"])
+                bar.setValue(min(100,100*done//total) if total else (100 if ok else 0))
+            else:
+                count.setText(f"{done:,} completed · remaining total not yet known")
+                if active:
+                    bar.setRange(0,0)
+                else:
+                    bar.setRange(0,100)
+                    bar.setValue(0)
+            up,down=data["uploaded"],data["downloaded"]
+            ut,dt=data["upload_total"],data["download_total"]
+            lines=[f"↑ {data['upload_files']:,} files · {size_label(up)} / {size_label(ut)}  |  ↓ {data['download_files']:,} files · {size_label(down)} / {size_label(dt)}"
+                   + ("" if data["known"] else " (known targets only)")]
+            lines.append(f"Data remaining: {size_label(max(0,ut-up)+max(0,dt-down))}"+("" if data["known"] else " (known targets only)"))
+            for target in data["rows"]:
+                state=target["status"]
+                if not active and state in ("waiting","scanning","listing","syncing"):
+                    state="interrupted"
+                parts=[target["label"]+": "+state.capitalize()]
+                if target["matching"] is not None:
+                    parts.append(f"{target['matching']:,} already matching at scan")
+                if target["errors"]:
+                    parts.append(f"{target['errors']:,} error(s)")
+                if target["message"]:
+                    parts.append(target["message"])
+                lines.append(" · ".join(parts))
+            detail.setText("\n".join(lines))
+        key=snap.get("current_target")
+        current=snap.get("targets",{}).get(key)
+        if active and snap.get("checking_media"):
+            self.progress_detail.setText("Transfers finished · Checking local media")
+            self.side_status.setText("Checking local media")
+            self.side_progress.setRange(0,0)
+            self.side_progress.show()
+        elif active and current:
+            stage={"scanning":"Scanning PC files","listing":"Checking remote library","syncing":"Synchronizing","complete":"Finishing target"}.get(current["status"],current["status"])
+            text=current["label"]+" · "+stage
+            if current.get("operation") and current.get("current"):
+                text+=" · "+current["operation"]+" "+current["current"]
+            self.progress_detail.setText(text)
+            self.side_status.setText(text[:180])
+            self.side_progress.show()
+            total=current["planned"]
+            if total is None:
+                self.side_progress.setRange(0,0)
+            else:
+                self.side_progress.setRange(0,100)
+                self.side_progress.setValue(min(100,100*current["completed"]//total) if total else 0)
+        else:
+            self.side_progress.hide()
+            finished=snap.get("finished_at")
+            stamp=datetime.fromtimestamp(finished).strftime("%Y-%m-%d %H:%M") if finished else ""
+            outcome={"complete":"Last pass completed","incomplete":"Last pass had errors or was blocked","running":"Last pass interrupted"}.get(snap.get("status"),"Last pass")
+            if snap.get("health_error"):
+                outcome+=" · Health check incomplete"
+                self.health_summary.setText("Health report could not be updated. See activity log.")
+            self.progress_detail.setText(outcome+(" · "+stamp if stamp else "")+" · File sizes count after each completed transfer; not network traffic. Operations are counted per target.")
+            if snap.get("status")!="complete":
+                self.side_status.setText(outcome)
+            elif not self.busy:
+                self.side_status.setText(outcome+(" · "+stamp if stamp else ""))
 
     def work(self,label,fn,done=None):
         if self.busy:
@@ -342,6 +487,87 @@ class Window(QMainWindow):
             raise ValueError("Enable at least one sync target.")
         return c
 
+    @staticmethod
+    def health_text(report):
+        if not report.get("libraries"):
+            return "Media check unavailable · review the activity log"
+        checked=report["total"]-report["pending"]
+        return (f"Local media · {checked:,} of {report['total']:,} checked · "
+                f"{report['pending']:,} pending · {len(report['issues']):,} need review")
+
+    def show_health(self):
+        report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+        if not report:
+            self.status.setText("No health report yet. Run a sync first.")
+            return
+        def stamp(t):
+            return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "No successful pass recorded"
+        lines=["SYNC HEALTH · "+stamp(report["time"])]
+        for row in report["targets"].values():
+            lines.append(f"{row['label']} · {row['status']} · Last success · {stamp(row['success'])}")
+        lines.extend(["", self.health_text(report), "Checked libraries · "+", ".join(report["libraries"]),
+                      "Unsupported formats can also fail. Keep originals until you review these files.", ""])
+        lines.extend(report["issues"])
+        self.log_view.setPlainText("\n".join(lines))
+        self.status.setText(report["message"] or "Health report ready")
+
+    def review_duplicates(self):
+        def task():
+            c=self.saved_config()
+            if self.cli.background_pid():
+                raise ValueError("Pause background sync before reviewing duplicates.")
+            libraries=[]
+            with self.cli.Lock() as lock:
+                if lock is None:
+                    raise ValueError("Wait for synchronization to finish.")
+                try:
+                    for _,name,make in self.cli.targets(c,None):
+                        if name=="nas":
+                            libraries.append(("PhotoSync",c["local_folder"],make(None)))
+                        elif name=="nasfiles":
+                            libraries.append(("FoneSync",c["files_local_folder"],make(None)))
+                    if not libraries:
+                        raise ValueError("Enable Synology for PhotoSync or FoneSync first.")
+                    return duplicate_report(libraries,self.verification_progress.emit)
+                finally:
+                    for _,_,nas in libraries:
+                        nas.logout()
+        def done(lines):
+            self.log_view.setPlainText("EXACT COPIES · SHA-256\n"+"\n".join(lines))
+            self.status.setText(lines[0])
+        self.work("Comparing files across folders…",task,done)
+
+    def verify_everything(self):
+        def task():
+            c=self.saved_config()
+            if self.cli.background_pid():
+                raise ValueError("Pause background sync before verifying your libraries.")
+            lines=[]
+            with self.cli.Lock() as lock:
+                if lock is None:
+                    raise ValueError("Another sync is running. Please wait for it to finish.")
+                for label,name,make in self.cli.targets(c,None):
+                    if name not in ("nas","nasfiles"):
+                        continue
+                    lines.append(label)
+                    nas=None
+                    try:
+                        nas=make(None)
+                        root=c["local_folder" if name=="nas" else "files_local_folder"]
+                        lines.extend(verify_library(root,nas,self.verification_progress.emit))
+                    except Exception as exc:
+                        lines.append(f"Verification incomplete · {exc}")
+                    finally:
+                        if nas is not None:
+                            nas.logout()
+            if not lines:
+                raise ValueError("Enable Synology for PhotoSync or FoneSync first.")
+            return lines
+        def done(lines):
+            self.log_view.setPlainText("SYNOLOGY VERIFICATION\n"+"\n".join(lines))
+            self.status.setText("Verification report ready · review activity")
+        self.work("Verifying Synology copies…",task,done)
+
     def run_sync(self,preview,review=False,approved_plan=None):
         if self.busy or self.review_box is not None:
             return
@@ -360,6 +586,10 @@ class Window(QMainWindow):
                 self.preview_text="\n".join(lines) if lines else "No preview results. Check the activity log for errors."
             self.refresh_log()
             self.status.setText("Preview complete · review activity" if preview else "Sync pass complete · check activity for errors")
+            if not preview:
+                report=health.load(os.path.join(self.cli.APP_DIR,health.REPORT))
+                if report.get("message"):
+                    self.show_health()
             self.gallery.refresh()
             self.files.refresh()
             if review:
@@ -496,6 +726,8 @@ class Window(QMainWindow):
         self.field(local,"local_folder","Local photo copy","dir")
         self.check(local,"files_enabled","Enable FoneSync documents and files")
         self.field(local,"files_local_folder","Local FoneSync copy","dir")
+        migration=self.form_card(fl,"Migration","For this PC only. The next sync copies missing files back and keeps both versions of conflicts. Turn off after all devices finish importing. Other devices and NAS tasks keep their own settings.")
+        self.check(migration,"migration_mode","Merge PhotoSync and FoneSync without syncing deletions")
         data=self.form_card(fl,"Application data","Only settings, database and logs. Choose a dedicated empty folder, or let PhotoSync suggest a subfolder. Existing history stays in place.")
         self.field(data,"data_dir","Settings / database","dir",initial=self.cli.APP_DIR)
         interval=QSpinBox()
@@ -623,6 +855,7 @@ class Window(QMainWindow):
             QMessageBox.warning(self,"PhotoSync",str(e))
             return
         def done(_):
+            self.cfg=self.cli.load_config()
             for key in ("password","otp","google_key"):
                 self.fields[key].clear()
             self.fields["data_dir"].setText(self.cli.APP_DIR)

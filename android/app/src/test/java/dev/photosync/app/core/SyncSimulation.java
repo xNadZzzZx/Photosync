@@ -89,6 +89,14 @@ public class SyncSimulation {
             return out;
         }
         Map<String, Integer> sync() throws Exception { return sync(root); }
+        void migrate() throws Exception {
+            LocalFolder lf = new LocalFolder(root, trash, st, null);
+            lf.migrationMode = true;
+            List<Sync.Action> actions = Sync.migrationPlan(lf.scan(), d.listAll());
+            for (Sync.Action a : actions)
+                if (a.kind.startsWith("delete") || a.kind.startsWith("move")) throw new AssertionError(a);
+            Sync.execute(actions, lf, d, st, name, "import", s -> {});
+        }
         Map<String, Integer> sync(File source) throws Exception {
             LocalFolder lf = new LocalFolder(source, trash, st, null);
             List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
@@ -104,6 +112,28 @@ public class SyncSimulation {
     }
 
     public static void main(String[] args) throws Exception {
+        long day = 86400000L, now = 100 * day;
+        check(MediaCheckPolicy.due(0, now), "New media needs checking");
+        check(!MediaCheckPolicy.due(now - 29 * day, now), "Recent media check is current");
+        check(MediaCheckPolicy.due(now - 30 * day, now), "Expired approval must wait for recheck");
+        check(MediaCheckPolicy.due(-(now - day), now), "Retry unreadable media daily");
+        check(!MediaCheckPolicy.due(-now, now), "Avoid immediately repeating failed checks");
+        check(MediaCheckPolicy.due(now + day, now), "Recheck after clock rollback");
+        File base = Files.createTempDirectory("ps").toFile();
+        FakeDrive imported = new FakeDrive();
+        Device samsung = new Device(base, "samsung", imported);
+        samsung.write("DCIM/a.jpg", "first");
+        samsung.write("Pictures/b.jpg", "second");
+        samsung.write("Pictures/c.jpg", "third");
+        samsung.sync();
+        Files.delete(new File(samsung.root, "DCIM/a.jpg").toPath());
+        imported.trash("Pictures/b.jpg");
+        samsung.write("Pictures/c.jpg", "changed");
+        samsung.write("Pictures/c (conflict import 1).jpg", "keep");
+        samsung.migrate();
+        check(samsung.files().equals(imported.files.keySet()) && imported.files.size() == 5
+                && new String(imported.files.get("Pictures/c (conflict import 2).jpg")).equals("changed")
+                && samsung.sync().isEmpty(), "migration restores missing files, preserves conflicts and resumes normally");
         long originalDate = MediaDates.exif("2015:06:15 12:00:00", "+02:00");
         check(originalDate > 0 && originalDate == MediaDates.video("20150615T100000.000Z"),
                 "capture date preserves EXIF offset and video creation timestamp");
@@ -113,7 +143,6 @@ public class SyncSimulation {
         check(MediaDates.capture(originalDate, 200, namedDate, 300) == originalDate
                 && MediaDates.capture(0, 300, namedDate, 300) == namedDate,
                 "embedded capture date outranks import date; filename fallback beats copied file time");
-        File base = Files.createTempDirectory("ps").toFile();
         for (String invalid : new String[]{"../outside.jpg", "/absolute.jpg", "DCIM//a.jpg",
                 "DCIM/../a.jpg", "DCIM/a\\b.jpg", "C:/file.jpg", "DCIM/CON.txt", "a.jpg:stream",
                 "DCIM/.", "DCIM/.. ", "DCIM/ . ", "DCIM/... "}) {

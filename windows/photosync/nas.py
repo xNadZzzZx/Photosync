@@ -335,14 +335,24 @@ class Nas:
         return fallback() if fallback else self._md5_by_download(nas_path)
 
     def _md5_by_download(self, nas_path):
+        return self._stream_digest(nas_path, hashlib.md5())
+
+    def file_sha256(self, rel, size):
+        """Read a duplicate candidate without storing it or updating the shared index."""
+        return self._stream_digest(self._abs(rel), hashlib.sha256(), size)
+
+    def _stream_digest(self, nas_path, h, expected_size=None):
         r = self._raw("SYNO.FileStation.Download", "download",
                       {"path": json.dumps([nas_path]), "mode": "download"}, raw=True, timeout=900)
-        h = hashlib.md5()
+        received = 0
         with r:
             if "json" in (r.headers.get("Content-Type") or ""):
-                raise NasError("NAS could not give the file's MD5 (599)", 599)
+                raise NasError("NAS could not read the file for verification", 599)
             for b in iter(lambda: r.read(1 << 20), b""):
                 h.update(b)
+                received += len(b)
+        if expected_size is not None and received != expected_size:
+            raise NasError("File changed size or download was incomplete")
         return h.hexdigest()
 
     def _info(self, nas_path):
@@ -415,13 +425,13 @@ class Nas:
             raise NasError("NAS file changed since scan: " + rel)
 
     # ------------------------------------------------------------------ Remote interface
-    def list_all(self) -> dict:
+    def inventory(self, create=False):
         if not self.sid:
             self.connect()
         try:
             self._list_dir(self.folder)
         except NasError as e:
-            if e.code != 408:
+            if not create or e.code != 408:
                 raise
             self._mkdirs(self.folder)
         found = []            # (rel, size, mtime)
@@ -438,9 +448,15 @@ class Nas:
                 else:
                     a = f.get("additional", {})
                     found.append((rel, int(a.get("size", 0)), int(a.get("time", {}).get("mtime", 0))))
+        return found
+
+    def list_all(self) -> dict:
+        found = self.inventory(create=True)
         md5s = {}
         idx = None
         for x in found:
+            if self.migration_mode:
+                continue
             m = self.state.remote_md5(*x) if self.state else None
             if not m:
                 if idx is None:
@@ -493,6 +509,8 @@ class Nas:
         if not unchanged():
             raise NasError(f"Local file changed while preparing upload: {rel}")
         previous = self.entries.get(rel)
+        if self.migration_mode and previous is not None:
+            raise NasError(f"Migration cannot overwrite {rel}")
         if previous is not None:
             self.assert_current(rel, previous)
         # Invalidate the old fingerprint before writing. A failed transfer may have changed the NAS.
@@ -550,6 +568,7 @@ class Nas:
             raise NasError(f"Upload to NAS failed: {FS_ERRORS.get(code, 'error')} ({code})", code)
 
     # ------------------------------------------------------------------ shared fingerprint list
+    migration_mode = False
     known = None        # paths this device has or synced before: only those need a fingerprint before planning
     INDEX = ".photosync-index.json"
     _index_changed = False
@@ -741,10 +760,12 @@ class Nas:
                         break
                     h.update(chunk)
                     out.write(chunk)
-        if entry.md5 is None:                   # fingerprint learned while downloading: remember it
-            if os.path.getsize(tmp_path) != entry.size:
-                raise NasError("Download from NAS incomplete")
-            md5 = h.hexdigest()
+        if os.path.getsize(tmp_path) != entry.size:
+            raise NasError("Download from NAS incomplete")
+        md5 = h.hexdigest()
+        if md5 != self.md5_of(entry.id) or (entry.md5 and md5 != entry.md5):
+            raise NasError("NAS download checksum mismatch")
+        if entry.md5 is None:
             rel = entry.id[len(self.folder) + 1:]
             if self.state:
                 self.state.cache_remote_md5(rel, entry.size, int(entry.mtime), md5)

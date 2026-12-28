@@ -174,8 +174,8 @@ public final class Offload extends SQLiteOpenHelper {
                     }
                 }
                 nas.download(r.entry(r.nasId), dest);
-                if (dest.length() == r.size) return;
-                last = new IOException("Download incomplete");
+                if (LocalFolder.matchesOriginal(dest, r.entry(r.nasId))) return;
+                last = new IOException("NAS copy differs from the original");
             } catch (IOException e) {
                 last = e;
                 synchronized (Offload.class) { nas = null; }
@@ -183,8 +183,8 @@ public final class Offload extends SQLiteOpenHelper {
         }
         if (r.driveId != null && Prefs.googleOn(ctx)) {
             new DriveClient(Auth.background(ctx), Prefs.driveFolder(ctx)).download(r.entry(r.driveId), dest);
-            if (dest.length() == r.size) return;
-            last = new IOException("Download incomplete");
+            if (LocalFolder.matchesOriginal(dest, r.entry(r.driveId))) return;
+            last = new IOException("Drive copy differs from the original");
         }
         throw last != null ? last : new IOException("Not available from the NAS or Google Drive right now");
     }
@@ -195,7 +195,7 @@ public final class Offload extends SQLiteOpenHelper {
         d.mkdirs();
         String name = r.path.substring(r.path.lastIndexOf('/') + 1);
         File f = new File(d, r.hash.replaceAll("[^A-Za-z0-9]", "").substring(0, 16) + "_" + name);
-        if (f.exists() && f.length() == r.size) return f;
+        if (LocalFolder.matchesOriginal(f, r.entry(null))) return f;
         File tmp = new File(d, f.getName() + ".part");
         fetch(r, tmp);
         if (!tmp.renameTo(f)) throw new IOException("Cannot save " + f);
@@ -208,7 +208,7 @@ public final class Offload extends SQLiteOpenHelper {
         File tmp = new File(dest.getPath() + LocalFolder.TEMP_SUFFIX);
         File c = new File(new File(ctx.getCacheDir(), "cloud"), r.hash.replaceAll("[^A-Za-z0-9]", "").substring(0, 16)
                 + "_" + dest.getName());
-        if (c.exists() && c.length() == r.size) {
+        if (LocalFolder.matchesOriginal(c, r.entry(null))) {
             if (!LocalFolder.moveFile(c, tmp)) fetch(r, tmp);
         } else fetch(r, tmp);
         if (r.mtime > 0) tmp.setLastModified(r.mtime);
