@@ -105,7 +105,7 @@ public final class Prefs {
 
     public static NasClient nas(Context c, NasClient.Md5Cache cache, String otp, String folder) throws NasClient.NasException {
         NasClient.DEVICE_NAME = android.os.Build.MODEL.replace(' ', '-');
-        return new NasClient(nasQc(c), nasLan(c), nasUser(c), nasPassword(c), folder, cache, nasDevice(c), otp);
+        return new NasClient(nasQc(c), nasLan(c), nasUser(c), nasPassword(c), folder, cache, nasDevice(c), otp).certificateName(get(c).getString("nas_tls_name", ""));
     }
 
     // ------------------------------------------------------------------ FoneSync: any folders, any files

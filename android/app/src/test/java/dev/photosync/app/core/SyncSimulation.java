@@ -187,6 +187,12 @@ public class SyncSimulation {
 
     public static void main(String[] args) throws Exception {
         storageTests();
+        LogSummary summary = new LogSummary("29.12 01:27  secret · FoneSync: ERROR move_local Download/private.gpx : Unexpected NAS reply");
+        check(summary.error && summary.scope.equals("FoneSync") && summary.operation.equals("move_local")
+                && summary.reason.equals("unexpected nas reply") && summary.stamp.equals("29.12 01:27"),
+                "Diagnostic export keeps event type and excludes private text");
+        LogSummary relay = new LogSummary("29.12 03:54  device sync failed: Cannot reach the NAS. https://synr-zone.example:123: timeout");
+        check(relay.error && relay.route.equals("relay") && relay.reason.equals("timeout"), "Relay timeout diagnosis");
         check(StreamQuality.choose(0,true,false,50000)==1 && StreamQuality.choose(0,false,false,20000)==2
                 && StreamQuality.choose(0,false,true,8000)==3 && StreamQuality.choose(0,true,false,1500)==4
                 && StreamQuality.choose(4,true,false,50000)==4, "Automatic and manual streaming quality");

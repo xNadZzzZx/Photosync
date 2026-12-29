@@ -29,11 +29,15 @@ public class SyncSettingsActivity extends Activity {
     private LinearLayout fileFolderList;
     private EditText filesNas;
     private TextView status, log, access, nasResult;
-    private EditText drive, nasQc, nasLan, nasUser, nasPw, nasOtp, nasFolder, nasName;
+    private EditText drive, nasQc, nasLan, nasTls, nasUser, nasPw, nasOtp, nasFolder, nasName;
     private CompoundButton mobile, roaming, google, nasOn;
     private LinearLayout folderList;
     private SharedPreferences prefs;
-    private final SharedPreferences.OnSharedPreferenceChangeListener refresh = (p, k) -> runOnUiThread(this::render);
+    private final SharedPreferences.OnSharedPreferenceChangeListener refresh = (p, k) -> runOnUiThread(() -> {
+        if ("last_route_message".equals(k) && nasResult != null)
+            nasResult.setText(p.getString("last_route_message", ""));
+        render();
+    });
 
     private final java.util.List<Runnable> summaries = new java.util.ArrayList<>();
     private TextView statusIcon, fileStatus;
@@ -153,14 +157,16 @@ public class SyncSettingsActivity extends Activity {
         nasName = field(c, "Name to show (e.g. ZGamer)", prefs.getString("nas_name", ""), false);
         nasName.setHint(Prefs.nasName(this));
         nasQc = field(c, "QuickConnect ID (the part before .quickconnect.to)", Prefs.nasQc(this), false);
-        nasLan = field(c, "Home address - optional, faster at home (e.g. http://192.168.1.20:5000)", Prefs.nasLan(this), false);
+        nasLan = field(c, "Home address · IP or HTTPS URL (e.g. 192.168.1.20:5001)", Prefs.nasLan(this), false);
+        nasTls = field(c, "Home HTTPS certificate name (optional)", prefs.getString("nas_tls_name", ""), false);
+        small(c, "A bare IP uses HTTPS port 5001. If your certificate uses a different name, enter that trusted DNS name above, without https:// or a port. QuickConnect is tried if the home connection fails.");
         nasUser = field(c, "User name", Prefs.nasUser(this), false);
         nasPw = field(c, "Password" + (prefs.getString("nas_pw", "").isEmpty() ? "" : " (saved - leave empty to keep)"), "", true);
         nasFolder = field(c, "NAS folder (same as on the PC)", Prefs.nasFolder(this), false);
         nasOtp = field(c, "2-step code (only if asked)", "", false);
         nasOtp.setInputType(InputType.TYPE_CLASS_NUMBER);
         c.addView(Ui.button(this, "Connect to NAS", true, v -> connectNas()), wrap());
-        nasResult = small(c, "");
+        nasResult = small(c, prefs.getString("last_route_message", ""));
 
         // ---- On this device (online-only photos)
         c = section(col, "📱", "On this device", () -> {
@@ -304,6 +310,9 @@ public class SyncSettingsActivity extends Activity {
         c = section(col, "🛠", "Advanced", () -> "Large deletes, log");
         small(c, "Large deletions pause sync. Review the planned deletions and approve only the intended PhotoSync or FoneSync target. A changed plan requires another approval.");
         c.addView(Ui.button(this, "Review / allow deletes once", false, v -> reviewDeletes()), wrap());
+        small(c, "JSON diagnostics include recent operations, errors, connection routes and sync times. Names, file paths, addresses and sign-in details are omitted.");
+        c.addView(Ui.button(this, "Share log as JSON", false, v -> Diagnostics.share(this)), wrap());
+        c.addView(Ui.button(this, "Save JSON file", false, v -> Diagnostics.save(this)), wrap());
         TextView logTitle = Ui.label(this, "Log (newest at the bottom)", 13, Ui.sub(this), true);
         logTitle.setPadding(0, dp(16), 0, dp(6));
         c.addView(logTitle);
@@ -346,6 +355,10 @@ public class SyncSettingsActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == Diagnostics.EXPORT) {
+            if (res == RESULT_OK && data != null && data.getData() != null) Diagnostics.write(this, data.getData());
+            return;
+        }
         if (req == Auth.REQUEST_CODE)
             signedIn(res == RESULT_OK && Auth.handleResult(this, data), res == RESULT_OK ? "Signed in to Google Drive" : "Sign-in cancelled");
         if (req == PICK_FOLDER && res == RESULT_OK && data != null) addFolder(data.getData());
@@ -503,19 +516,20 @@ public class SyncSettingsActivity extends Activity {
             try {
                 NasClient.DEVICE_NAME = Build.MODEL.replace(' ', '-');
                 NasClient n = new NasClient(Prefs.nasQc(this), Prefs.nasLan(this), Prefs.nasUser(this),
-                        pw.isEmpty() ? Prefs.nasPassword(this) : pw, Prefs.nasFolder(this), null, Prefs.nasDevice(this), otp);
+                        pw.isEmpty() ? Prefs.nasPassword(this) : pw, Prefs.nasFolder(this), null, Prefs.nasDevice(this), otp).certificateName(prefs.getString("nas_tls_name", ""));
                 n.connect();
                 SharedPreferences.Editor e = prefs.edit().putBoolean("nas_enabled", true);
                 if (!pw.isEmpty()) e.putString("nas_pw", Secrets.encrypt(pw));
                 if (n.deviceId() != null) e.putString("nas_did", n.deviceId());
                 e.apply();
-                msg = "✓ Connected via " + (n.via().contains("quickconnect") ? "QuickConnect" : "home address")
-                        + ". NAS sync is on.";
+                Diagnostics.route(this, "test", n);
+                msg = "✓ Connected via " + n.description() + ". NAS sync is on.";
                 n.logout();
             } catch (NasClient.NeedOtpException ex) {
                 msg = "Your NAS asks for a 2-step code: type the 6 digits from your authenticator app above and tap Connect again.";
             } catch (Exception ex) {
                 msg = "Could not connect: " + ex.getMessage();
+                SyncWorker.log(this, msg);
             }
             String m = msg;
             runOnUiThread(() -> {
@@ -541,6 +555,7 @@ public class SyncSettingsActivity extends Activity {
                 .putString("nas_qc", nasQc.getText().toString().trim())
                 .putString("nas_name", nasName.getText().toString().trim())
                 .putString("files_nas_folder", filesNas.getText().toString().trim())
+                .putString("nas_tls_name", nasTls.getText().toString().trim())
                 .putString("nas_lan", nasLan.getText().toString().trim())
                 .putString("nas_user", nasUser.getText().toString().trim())
                 .putString("nas_folder", "/" + nasFolder.getText().toString().trim().replaceAll("^/+|/+$", ""))

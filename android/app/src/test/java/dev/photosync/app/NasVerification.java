@@ -24,13 +24,20 @@ public final class NasVerification {
     }
 
     public static void main(String[] args) throws Exception {
-        NasClient nas = new NasClient("", args[0], "photo", "secret", "/photo/PhotoSync",
+        if (!NasClient.homeAddress("192.168.1.20").equals("https://192.168.1.20:5001") ||
+                !NasClient.homeAddress("192.168.1.20:5443/").equals("https://192.168.1.20:5443"))
+            throw new AssertionError("Home normalization");
+        NasClient.QC_GLOBAL = "http://127.0.0.1:1/unreachable";
+        NasClient nas = new NasClient("fallback", args[0], "photo", "secret", "/photo/PhotoSync",
                 null, null, null).connect();
         File file = Path.of(args[1], "photo.jpg").toFile();
         File tmp = Path.of(args[1], "download.part").toFile();
         Files.writeString(file.toPath(), "good");
         try {
+            if (!nas.route().equals("Home address")) throw new AssertionError("Wrong route");
             nas.listAll();
+            nas.assertCurrent("Brazil, Sao Paulo - park" + (File.separatorChar == '/' ? " " : ""), null);
+            nas.assertCurrent("missing.jpg", null);
             if (args[2].equals("roundtrip")) {
                 nas.enableActivity("0123456789abcdef0123456789abcdef", "Phone");
                 nas.publishActivity();
@@ -42,6 +49,12 @@ public final class NasVerification {
                 return;
             }
             Sync.Entry entry = nas.upload(file, "photo.jpg", file.lastModified());
+            try {
+                nas.assertCurrent("photo.jpg", null);
+                throw new AssertionError("Existing path treated as absent");
+            } catch (IOException expected) {
+                if (!expected.getMessage().contains("appeared")) throw expected;
+            }
             if (args[2].equals("download")) {
                 try {
                     nas.videoRange(entry.id, entry.size, 1, 2);

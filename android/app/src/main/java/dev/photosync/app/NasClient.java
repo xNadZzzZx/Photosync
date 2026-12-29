@@ -55,10 +55,13 @@ public class NasClient implements Sync.Remote {
 
     public NasClient(String quickConnectId, String lanUrl, String user, String password, String folder,
                      Md5Cache cache, String deviceId, String otp) throws NasException {
-        if (lanUrl != null && !lanUrl.trim().isEmpty()) candidates.add(new String[]{strip(lanUrl.trim()), "4000"});
+        if (lanUrl != null && !lanUrl.trim().isEmpty()) {
+            try { candidates.add(new String[]{homeAddress(lanUrl), "4000", "Home address"}); }
+            catch (Exception e) { homeIssue = "Invalid home address"; }
+        }
         if (quickConnectId != null && !quickConnectId.trim().isEmpty()) {
             String q = quickConnectId.trim();
-            if (q.contains("://")) candidates.add(new String[]{strip(q), "30000"});
+            if (q.contains("://")) candidates.add(new String[]{strip(q), "30000", "Configured URL"});
             else qcId = q.split("\\.")[0];                         // "zgamer" or "zgamer.quickconnect.to"
         }
         if (candidates.isEmpty() && qcId == null) throw new NasException("No NAS address set", 0);
@@ -71,6 +74,52 @@ public class NasClient implements Sync.Remote {
 
     public String deviceId() { return deviceId; }
     public String via() { return via; }
+    private String route = "", homeIssue = "", certificateName = "";
+    private boolean home;
+    public String route() { return route; }
+    public String homeIssue() { return homeIssue; }
+    public String description() { return route + (homeIssue.isEmpty() ? "" : " · " + homeIssue); }
+
+    static String homeAddress(String input) throws Exception {
+        String s = strip(input.trim());
+        boolean bare = !s.contains("://");
+        java.net.URI u = new java.net.URI(bare ? "https://" + s : s);
+        if (u.getHost() == null || u.getUserInfo() != null || u.getQuery() != null || u.getFragment() != null
+                || !u.getPath().isEmpty() || u.getPort() > 65535 || u.getPort() == 0
+                || !(u.getScheme().equalsIgnoreCase("https") || u.getScheme().equalsIgnoreCase("http")))
+            throw new IOException("Invalid home address");
+        return u.toString() + (bare && u.getPort() < 0 ? ":5001" : "");
+    }
+
+    NasClient certificateName(String name) throws NasException {
+        certificateName = name.trim().toLowerCase(Locale.ROOT);
+        if (!certificateName.isEmpty() && !certificateName.matches("[a-z0-9-]+([.][a-z0-9-]+)+"))
+            throw new NasException("Enter only the DNS name on the NAS certificate", 0);
+        return this;
+    }
+
+    private HttpURLConnection connection(URL url) throws IOException {
+        HttpURLConnection h = (HttpURLConnection) url.openConnection();
+        h.setInstanceFollowRedirects(false);
+        if (home && !certificateName.isEmpty()) {
+            if (!(h instanceof javax.net.ssl.HttpsURLConnection)) throw new IOException("HTTPS required");
+            javax.net.ssl.HttpsURLConnection tls = (javax.net.ssl.HttpsURLConnection) h;
+            javax.net.ssl.HostnameVerifier platform = tls.getHostnameVerifier();
+            String expected = certificateName;
+            // Keep system trust validation. Only the user's configured DNS identity can authenticate this IP.
+            tls.setHostnameVerifier((host, session) -> host.equalsIgnoreCase(url.getHost())
+                    && platform.verify(expected, session));
+        }
+        return h;
+    }
+
+    static String reason(Exception e) {
+        if (e instanceof javax.net.ssl.SSLException) return "TLS certificate or handshake failed";
+        if (e instanceof java.net.SocketTimeoutException) return "timed out";
+        if (e instanceof java.net.UnknownHostException) return "name not found";
+        if (e instanceof java.net.ConnectException) return "connection refused or unavailable";
+        return "DSM unavailable (" + e.getClass().getSimpleName() + ")";
+    }
 
     // ------------------------------------------------------------------ QuickConnect
     private static String postJson(String url, String body, int timeout) throws IOException {
@@ -124,12 +173,12 @@ public class NasClient implements Sync.Remote {
             List<String[]> out = new ArrayList<>();
             if (smart != null) {
                 JSONArray lan = smart.optJSONArray("lan");
-                if (lan != null) for (int i = 0; i < lan.length(); i++) out.add(new String[]{QC_SCHEME + "://" + lan.getString(i) + ":" + port, "3000"});
-                if (!smart.optString("host").isEmpty()) out.add(new String[]{QC_SCHEME + "://" + smart.optString("host") + ":" + ext, "6000"});
+                if (lan != null) for (int i = 0; i < lan.length(); i++) out.add(new String[]{QC_SCHEME + "://" + lan.getString(i) + ":" + port, "3000", "LAN (QuickConnect discovery)"});
+                if (!smart.optString("host").isEmpty()) out.add(new String[]{QC_SCHEME + "://" + smart.optString("host") + ":" + ext, "6000", "Direct (QuickConnect discovery)"});
             }
             for (String k : new String[]{"fqdn", "ddns"}) {
                 String v = server.optString(k);
-                if (!v.isEmpty() && !v.equals("NULL")) out.add(new String[]{QC_SCHEME + "://" + v + ":" + ext, "6000"});
+                if (!v.isEmpty() && !v.equals("NULL")) out.add(new String[]{QC_SCHEME + "://" + v + ":" + ext, "6000", "Direct (QuickConnect discovery)"});
             }
             List<String[]> good = new ArrayList<>();
             for (String[] c : out) if (pingpong(c[0], sid, Integer.parseInt(c[1]))) good.add(c);
@@ -144,7 +193,7 @@ public class NasClient implements Sync.Remote {
                 JSONObject svc = t.optJSONObject("service");
                 if (svc != null && svc.optLong("relay_port", 0) > 0) {
                     String host = !svc.optString("relay_dn").isEmpty() ? svc.optString("relay_dn") : svc.optString("relay_ip");
-                    good.add(new String[]{QC_SCHEME + "://" + host + ":" + svc.optLong("relay_port", 0), "30000"});
+                    good.add(new String[]{QC_SCHEME + "://" + host + ":" + svc.optLong("relay_port", 0), "30000", "QuickConnect relay"});
                 }
             }
             return good;
@@ -156,20 +205,31 @@ public class NasClient implements Sync.Remote {
     // ------------------------------------------------------------------ connection
     public NasClient connect() throws IOException {
         StringBuilder errors = new StringBuilder();
-        List<String[]> candidates = new ArrayList<>(this.candidates);
-        if (qcId != null) {
-            try { candidates.addAll(quickConnectAddresses()); }
-            catch (Exception e) { errors.append("QuickConnect: ").append(e.getMessage()).append(" | "); }
-        }
+        List<String[]> options = new ArrayList<>(candidates);
+        boolean discovered = qcId == null;
+        route = "";
+        via = null;
         StringBuilder names = new StringBuilder();
         for (String[] a : APIS) { if (names.length() > 0) names.append(','); names.append(a[0]); }
-        for (String[] c : candidates) {
+        for (int i = 0; i < options.size() || !discovered; i++) {
+            if (i == options.size()) {
+                discovered = true;
+                try { options.addAll(quickConnectAddresses()); }
+                catch (Exception e) { errors.append("QuickConnect: ").append(reason(e)); }
+                if (i == options.size()) break;
+            }
+            String[] c = options.get(i);
+            home = c[2].equals("Home address");
             try {
                 URL u = new URL(c[0] + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=" + enc(names.toString()));
-                HttpURLConnection h = (HttpURLConnection) u.openConnection();
+                HttpURLConnection h = connection(u);
                 int t = Integer.parseInt(c[1]);
                 h.setConnectTimeout(t); h.setReadTimeout(t);
-                h.setInstanceFollowRedirects(true);
+                if (!home) h.setInstanceFollowRedirects(true);
+                if (home && h.getResponseCode() / 100 == 3) {
+                    h.disconnect();
+                    throw new IOException("Home address redirects");
+                }
                 String body;
                 try (InputStream in = h.getInputStream()) { body = readAll(in); }
                 String finalUrl = h.getURL().toString();      // QuickConnect redirects to its relay
@@ -185,11 +245,16 @@ public class NasClient implements Sync.Remote {
                     apis.put(a[0], new String[]{o.optString("path", "entry.cgi"), String.valueOf(v)});
                 }
                 base = finalUrl.substring(0, finalUrl.indexOf("/webapi/"));
-                via = c[0];
+                via = base;
+                route = base.equalsIgnoreCase(c[0]) ? c[2] : "Redirected connection";
+                if (home) homeIssue = "";
                 login();
                 return this;
             } catch (NasException e) { throw e; }
-            catch (Exception e) { errors.append(c[0]).append(": ").append(e.getMessage()).append(" | "); }
+            catch (Exception e) {
+                if (home) homeIssue = "Home address: " + reason(e);
+                errors.append(c[2]).append(": ").append(reason(e)).append(" | ");
+            }
         }
         throw new NasException("Cannot reach the NAS. " + errors, 0);
     }
@@ -258,7 +323,7 @@ public class NasClient implements Sync.Remote {
         IOException last = null;
         for (int attempt = 0; attempt < 4; attempt++) {
             try {
-                HttpURLConnection h = (HttpURLConnection) new URL(url(api)).openConnection();
+                HttpURLConnection h = connection(new URL(url(api)));
                 h.setConnectTimeout(30000); h.setReadTimeout(timeout);
                 h.setRequestMethod("POST"); h.setDoOutput(true);
                 h.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
@@ -390,15 +455,29 @@ public class NasClient implements Sync.Remote {
     private List<JSONObject> listDir(String dir) throws IOException {
         List<JSONObject> out = new ArrayList<>();
         int offset = 0;
+        long expectedTotal = -1;
+        Set<String> seen = new HashSet<>();
         try {
             while (true) {
                 JSONObject d = call("SYNO.FileStation.List", "list", p("folder_path", dir,
                         "additional", "[\"size\",\"time\"]", "offset", String.valueOf(offset), "limit", "1000"));
-                JSONArray files = d.optJSONArray("files");
-                int n = files == null ? 0 : files.length();
-                for (int i = 0; i < n; i++) out.add(files.getJSONObject(i));
+                JSONArray files = d.getJSONArray("files");
+                int n = files.length();
+                long total = d.getLong("total");
+                if (total < 0 || (expectedTotal != -1 && total != expectedTotal)
+                        || offset + n > total || (n == 0 && offset < total))
+                    throw new IOException("Incomplete NAS folder listing");
+                expectedTotal = total;
+                for (int i = 0; i < n; i++) {
+                    JSONObject row = files.getJSONObject(i);
+                    String name = row.getString("name");
+                    if (name.isEmpty() || !seen.add(name) || !row.has("isdir") || row.has("error")
+                            || row.optInt("code", 0) != 0)
+                        throw new IOException("Invalid NAS folder entry");
+                    out.add(row);
+                }
                 offset += n;
-                if (n == 0 || offset >= d.optLong("total", 0)) return out;
+                if (offset == total) return out;
             }
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
@@ -463,8 +542,16 @@ public class NasClient implements Sync.Remote {
 
     private long[] info(String nasPath) throws IOException {
         try {
-            JSONObject f = call("SYNO.FileStation.List", "getinfo",
-                    p("path", arr(nasPath), "additional", "[\"size\",\"time\"]")).getJSONArray("files").getJSONObject(0);
+            JSONArray rows = call("SYNO.FileStation.List", "getinfo",
+                    p("path", arr(nasPath), "additional", "[\"size\",\"time\"]")).getJSONArray("files");
+            if (rows.length() != 1) throw new IOException("Unexpected NAS file count");
+            JSONObject f = rows.getJSONObject(0);
+            if (!nasPath.equals(f.optString("path", ""))) throw new IOException("NAS returned a different path");
+            if (f.has("code") && f.getInt("code") != 0) {
+                int code = f.getInt("code");
+                if (f.has("additional") || f.has("error")) throw new IOException("Ambiguous NAS file status");
+                throw new NasException("NAS getinfo failed (" + code + ")", code);
+            }
             JSONObject error = f.optJSONObject("error");
             if (error != null) throw new NasException("NAS getinfo failed (" + error.optInt("code") + ")", error.optInt("code"));
             if (f.optBoolean("isdir", false)) throw new IOException("Expected a file, found a folder: " + nasPath);
@@ -479,7 +566,23 @@ public class NasClient implements Sync.Remote {
         long[] before;
         try { before = info(absolute); }
         catch (NasException e) {
-            if (e.code == 408 && expected == null) return;
+            if (e.code == 408 && expected == null) {
+                String current = absolute;
+                while (current.startsWith(folder + "/")) {
+                    int split = current.lastIndexOf('/');
+                    String parent = current.substring(0, split), name = current.substring(split + 1);
+                    try {
+                        for (JSONObject item : listDir(parent))
+                            if (name.equalsIgnoreCase(item.optString("name")))
+                                throw new IOException("NAS file or parent still present: " + path);
+                        return;
+                    } catch (NasException missing) {
+                        if (missing.code != 408) throw missing;
+                        current = parent;
+                    }
+                }
+                throw new IOException("Could not verify missing NAS path");
+            }
             if (e.code == 408 && cache != null) cache.forgetRemote(path);
             throw e;
         }
@@ -597,7 +700,9 @@ public class NasClient implements Sync.Remote {
         long[] after = info(nasPath);
         if (!expected.equals(md5) || !Arrays.equals(si, after)
                 || file.length() != size || file.lastModified() != originalMtime)
-            throw new IOException("NAS upload verification failed: " + rel);
+            throw new IOException("NAS upload verification failed: " + rel
+                    + (file.length() != size || file.lastModified() != originalMtime ? " [local changed]"
+                    : !Arrays.equals(si, after) ? " [remote changed]" : " [checksum mismatch]"));
         if (cache != null) cache.cacheRemoteMd5(rel, si[0], si[1], md5);
         Sync.Entry e = new Sync.Entry("md5:" + md5, si[0], si[1] * 1000, nasPath, md5);
         entries.put(rel, e);
@@ -624,7 +729,7 @@ public class NasClient implements Sync.Remote {
         byte[] h = head.toString().getBytes(StandardCharsets.UTF_8);
         byte[] tail = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
 
-        HttpURLConnection c = (HttpURLConnection) new URL(url("SYNO.FileStation.Upload") + "?_sid=" + enc(sid)).openConnection();
+        HttpURLConnection c = connection(new URL(url("SYNO.FileStation.Upload") + "?_sid=" + enc(sid)));
         c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setConnectTimeout(30000); c.setReadTimeout(900000);
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);

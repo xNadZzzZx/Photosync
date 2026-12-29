@@ -76,6 +76,12 @@ Migration mode is off by default. It affects both PhotoSync and FoneSync on the 
 4. On Windows pause background sync and open **Sync & activity → Review duplicates**. This read-only report compares nonempty files across the PC and enabled NAS libraries. It streams same-size candidates to calculate SHA-256, which can use considerable bandwidth. Identical mirrored paths count once. Hidden files, links and trash are skipped. Android's **Clean up → Exact copies** reviews local gallery files.
 5. After every device has imported, run another pass and review conflicts and errors. Disable migration mode on each device before intentional deletions. Preview again before resuming normal two-way sync. A deletion can propagate to other devices once normal sync resumes.
 
+## Home connections and diagnostics on Android
+
+In **Sync and settings → Synology NAS**, enter the local IP with the DSM HTTPS port. A bare address uses port 5001. For a certificate issued to a DNS name, enter that trusted name in **Home HTTPS certificate name**. Use only a name you control and have verified for your NAS. The app connects to the IP and checks the certificate against that name. Tap **Connect to NAS** to test. The app tries the home address before QuickConnect discovery. Discovered LAN, direct and relay connections have separate labels.
+
+Under **Advanced**, use **Save JSON file** or **Share log as JSON** to export recent event categories and the last connection and sync times. The report excludes raw log lines, filenames, URLs and credentials. Unclassified events appear as other. Review it before sharing.
+
 ## Checking Android transfers
 
 **Sync and settings** shows PhotoSync and FoneSync separately. With automatic sync enabled, Android media changes queue a photo scan even during a document transfer. Android controls when work starts, including network and battery limits. **Sync now** requests both enabled libraries. Keep their folders separate on the phone and on each destination. FoneSync pauses if the folders overlap.
