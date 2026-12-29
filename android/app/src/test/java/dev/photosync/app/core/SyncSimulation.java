@@ -98,6 +98,16 @@ public class SyncSimulation {
             Sync.execute(actions, lf, d, st, name, "import", s -> {});
         }
         final List<String> transfers = new java.util.ArrayList<>();
+        long syncAt(long now) throws Exception {
+            LocalFolder lf = new LocalFolder(root, trash, st, null);
+            Map<String, Sync.Entry> local = lf.scan();
+            List<Sync.Action> actions = Sync.plan(local, d.listAll(), st.all(), st.md5s());
+            long ready = PhotoSettling.defer(actions, local, now);
+            Sync.checkSafety(actions, st.all().size(), 20, 0.25);
+            Map<String, Integer> result = Sync.execute(actions, lf, d, st, name, "settle", s -> {});
+            if (result.containsKey("errors")) throw new AssertionError(result);
+            return ready;
+        }
         Map<String, Integer> sync(File source) throws Exception {
             LocalFolder lf = new LocalFolder(source, trash, st, null);
             List<Sync.Action> a = Sync.plan(lf.scan(), d.listAll(), st.all(), st.md5s());
@@ -134,6 +144,38 @@ public class SyncSimulation {
         check(!MediaCheckPolicy.due(-now, now), "Avoid immediately repeating failed checks");
         check(MediaCheckPolicy.due(now + day, now), "Recheck after clock rollback");
         File base = Files.createTempDirectory("ps").toFile();
+        FakeDrive nas = new FakeDrive();
+        Device pixel = new Device(base, "pixel", nas);
+        String shot = "Pictures/Screenshots/test.png";
+        File image = new File(pixel.root, shot);
+        pixel.write(shot, "original");
+        long start = image.lastModified();
+        check(pixel.syncAt(start + 1000) == start + 60000 && nas.files.isEmpty(), "New screenshot waits");
+        pixel.write(shot, "annotated");
+        image.setLastModified(start + 18000);
+        check(pixel.syncAt(start + 60000) == start + 78000 && nas.files.isEmpty(), "Annotation restarts timer");
+        check(pixel.syncAt(start + 77999) != 0 && nas.uploads == 0, "No early original or edit");
+        check(pixel.syncAt(start + 78000) == 0 && nas.uploads == 1 && nas.files.size() == 1
+                && new String(nas.files.get(shot)).equals("annotated"), "Only final screenshot reaches NAS");
+        pixel.write(shot, "second edit");
+        image.setLastModified(start + 80000);
+        check(pixel.syncAt(start + 81000) != 0 && nas.files.size() == 1 && nas.uploads == 1,
+                "Pending edit never looks like a deletion");
+        pixel.syncAt(start + 140000);
+        check(nas.uploads == 2 && nas.files.size() == 1, "Settled edit replaces previously synced file");
+        Files.delete(image.toPath());
+        pixel.write("fresh.png", "new");
+        File fresh = new File(pixel.root, "fresh.png");
+        fresh.setLastModified(start + 141000);
+        check(pixel.syncAt(start + 142000) != 0 && nas.files.isEmpty(), "Pixel deletion reaches NAS while another photo waits");
+        Files.delete(fresh.toPath());
+        pixel.syncAt(start + 202000);
+        check(nas.files.isEmpty() && nas.uploads == 2, "Deleted pending screenshot is never uploaded");
+        pixel.write(shot, "new photo");
+        pixel.syncAt(image.lastModified() + 60000);
+        nas.trash(shot);
+        pixel.syncAt(image.lastModified() + 61000);
+        check(!image.exists() && nas.files.isEmpty(), "NAS deletion reaches Pixel without reupload");
         FakeDrive imported = new FakeDrive();
         Device samsung = new Device(base, "samsung", imported);
         samsung.write("DCIM/a.jpg", "first");

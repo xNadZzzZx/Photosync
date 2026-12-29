@@ -19,6 +19,8 @@ if __name__ == "__main__":
                                check=True, timeout=90)
             assert fake.CFG["md5_tasks"] > 0
             if mode == "roundtrip":
+                assert "/photo/PhotoSync/photo.jpg" not in fake.FILES
+                assert fake.FILES["/photo/#recycle/PhotoSync/photo.jpg"]["data"] == b"edit"
                 assert "/photo/PhotoSync/.photosync-devices/0123456789abcdef0123456789abcdef.json" in fake.FILES
             print(mode, "passed")
     finally:
