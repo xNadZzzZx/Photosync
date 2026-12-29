@@ -12,6 +12,7 @@ public final class NasVideoSource extends MediaDataSource {
     private final VideoBlocks blocks;
     private NasClient client;
     private volatile boolean closed;
+    private boolean offline;
 
     public final int quality;
     private final String path;
@@ -52,6 +53,20 @@ public final class NasVideoSource extends MediaDataSource {
 
     // Runs on the player's worker thread. Never substitute an original for a data-saving choice.
     public static NasVideoSource open(Context c, Offload.Row row, int setting) throws IOException {
+        if (c.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork() == null
+                && row.md5 != null && setting != 1) {
+            for (int q = setting == 0 ? 2 : setting; q <= (setting == 0 ? 4 : setting); q++) {
+                long[] match = VideoBlocks.offline(Offload.get(c).cache.directory, "proxyv1" + row.md5 + "q" + q + "t");
+                if (match == null) continue;
+                NasVideoSource cached = new NasVideoSource(c, row, q, null, match[0], match[1]);
+                cached.offline = true;
+                return cached;
+            }
+            if (setting != 0) throw new IOException("Quality unavailable offline");
+            NasVideoSource cached = new NasVideoSource(c, row, 1, row.nasId, row.size, 0);
+            cached.offline = true;
+            return cached;
+        }
         int wanted = target(c, setting);
         if (wanted == 1) return new NasVideoSource(c, row, 1, row.nasId, row.size, 0);
         if (row.md5 == null || !Prefs.nasOn(c)) throw new IOException("Missing NAS details");
@@ -74,7 +89,7 @@ public final class NasVideoSource extends MediaDataSource {
     }
 
     private synchronized byte[] range(long first, int length) throws IOException {
-        if (closed || !Prefs.nasOn(app)) throw new IOException("Playback stopped");
+        if (closed || offline || !Prefs.nasOn(app)) throw new IOException("Playback stopped");
         for (int attempt = 0; ; attempt++) {
             try {
                 if (client == null) client = Prefs.nas(app, null, null).connect();

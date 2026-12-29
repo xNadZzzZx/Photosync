@@ -149,6 +149,17 @@ public class SyncSimulation {
         check(!vc.reserve(9,8,0) && !vc.reserve(5,8,0), "Cache includes outstanding writes");
         vc.finish(4,null);
         int page = VideoBlocks.BLOCK;
+        File offlineDir = Files.createTempDirectory("offline-proxy").toFile();
+        String key = "proxyv1abcq3t";
+        String stem = "video-" + key + "42-" + (page + 1) + "-";
+        Files.write(new File(offlineDir, stem+"0").toPath(), new byte[page]);
+        check(VideoBlocks.offline(offlineDir,key)==null, "Partial proxy is unavailable offline");
+        Files.write(new File(offlineDir, stem+page).toPath(), new byte[1]);
+        check(Arrays.equals(VideoBlocks.offline(offlineDir,key), new long[]{page+1,42})
+                && VideoBlocks.offline(offlineDir,"proxyv1abcq4t")==null, "Complete cached quality plays offline");
+        Files.delete(new File(offlineDir, stem+"0").toPath());
+        Files.delete(new File(offlineDir, stem+page).toPath());
+        Files.delete(offlineDir.toPath());
         List<Long> requests = new ArrayList<>();
         VideoBlocks.Source reader = (start,length) -> {
             requests.add(start);
