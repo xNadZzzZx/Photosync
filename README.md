@@ -302,7 +302,13 @@ On the phone: about 30 seconds after a new photo or video appears, when you open
 
 ### Online-only photos (save space on the phone)
 
-Sync and settings → **On this device** → *Keep*: Everything (default), only this device's own photos (it backs up its own photos and keeps them; photos from other devices stay in the cloud as previews), last year, last 3 months, last 30 days, or nothing. Photos outside that time **that are already safely on every place you sync with** are removed from the device after a sync; a small preview stays, so they still show in the gallery with a blue **☁** badge. On a new device, older photos from the NAS are never downloaded at all: they arrive online-only with the NAS's own preview. Opening one downloads it on the fly (kept in the cache, which Android clears when space is short). Tap **☁ Online only · Keep on device** in the viewer to put it back for good; set *Keep* back to Everything to bring them all back. Deleting an online-only photo deletes it on the NAS / Drive at the next sync (into their Recycle Bin); moving it to another album moves it there too. Editing, rotating or renaming needs it on the device first. The setting is per device; the PC always keeps everything. The Locked album always stays on the device.
+In **Sync and settings → On this device**, the recommended preset keeps up to 30 days of recent photos and videos within a shared 20 GB target. It allows up to 10 GB of temporary viewing data and aims to leave 15 GB free. These limits are per phone. Pins, locked files, unsynced items and previews can take additional space. The reserve pauses original downloads when space is low.
+
+Applying the preset enables **Free space after verified sync**. After a successful sync outside migration mode, eligible originals can be replaced by small previews once their copies on the configured photo destinations have been verified. A separate NAS-to-Proton job is outside these checks. If a preview is unavailable the app retries later. Migration leaves existing phone originals in place.
+
+Browse previews in PhotoSync offline. Open an older photo to fetch it at full resolution. NAS videos stream in sections as you watch or seek. Temporary copies are evicted least recently used first and Android may clear them sooner. Use **Keep on device** before going offline and wait for the full file to download. Favourites can also be kept offline.
+
+Freeing local space preserves the synced item. Using **Delete** on a synced item can remove it from other devices and destinations on the next two-way sync.
 
 The NAS card also has **Name to show** (e.g. ZGamer), used in the status line instead of "NAS".
 

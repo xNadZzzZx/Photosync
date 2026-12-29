@@ -32,7 +32,10 @@ import java.util.Locale;
 public class PlayerActivity extends Activity {
     private static final float[] SPEEDS = {0.25f, 0.5f, 1f, 1.5f, 2f};
     private VideoView video;
-    private MediaPlayer mp;
+    private MediaPlayer mp, stream;
+    private dev.photosync.app.NasVideoSource source;
+    private boolean streaming, resumed;
+    private int resumeAt;
     private SeekBar seek;
     private TextView time, playBtn, speedBtn, muteBtn;
     private LinearLayout controls;
@@ -44,7 +47,7 @@ public class PlayerActivity extends Activity {
         @Override public void run() {
             if (mp != null && !dragging) {
                 try {
-                    int pos = video.getCurrentPosition(), dur = Math.max(1, video.getDuration());
+                    int pos = position(), dur = Math.max(1, duration());
                     seek.setMax(dur);
                     seek.setProgress(pos);
                     time.setText(fmt(pos) + " / " + fmt(dur));
@@ -65,8 +68,21 @@ public class PlayerActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        String online = getIntent().getStringExtra("nasVideo");
+        streaming = online != null;
         video = new VideoView(this);
-        root.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        if (streaming) {
+            video.setVisibility(View.GONE);
+            android.view.SurfaceView surface = new android.view.SurfaceView(this);
+            root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(android.view.SurfaceHolder holder) {
+                    startStream(online, holder, surface, root);
+                }
+                @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) {}
+                @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) { releaseStream(); }
+            });
+        } else root.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         root.setOnClickListener(v -> toggleControls());
 
         controls = new LinearLayout(this);
@@ -99,7 +115,7 @@ public class PlayerActivity extends Activity {
 
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean user) {
-                if (user) { seekTo(p); time.setText(fmt(p) + " / " + fmt(video.getDuration())); }
+                if (user) { seekTo(p); time.setText(fmt(p) + " / " + fmt(duration())); }
             }
             public void onStartTrackingTouch(SeekBar s) { dragging = true; }
             public void onStopTrackingTouch(SeekBar s) { dragging = false; }
@@ -115,8 +131,57 @@ public class PlayerActivity extends Activity {
         video.setOnCompletionListener(p -> playBtn.setText("▶"));
         video.setOnErrorListener((p, w, e) -> { Toast.makeText(this, "Can't play this video", Toast.LENGTH_SHORT).show(); return true; });
         if (uri != null) video.setVideoURI(uri); else if (file != null) video.setVideoPath(file.getPath());
+        if (streaming) time.setText("Buffering…");
         main.post(tick);
     }
+
+    private void startStream(String path, android.view.SurfaceHolder holder, android.view.SurfaceView view,
+                             FrameLayout root) {
+        dev.photosync.app.Offload.Row row = dev.photosync.app.Offload.get(this).row(path);
+        if (row == null || row.nasId == null) { finish(); return; }
+        source = new dev.photosync.app.NasVideoSource(this, row);
+        MediaPlayer player = stream = new MediaPlayer();
+        player.setDisplay(holder);
+        player.setOnPreparedListener(p -> {
+            if (stream != p) return;
+            mp = p;
+            int w = p.getVideoWidth(), h = p.getVideoHeight();
+            if (w > 0 && h > 0 && root.getWidth() > 0 && root.getHeight() > 0) {
+                double scale = Math.min((double) root.getWidth()/w, (double) root.getHeight()/h);
+                view.setLayoutParams(new FrameLayout.LayoutParams((int)(w*scale), (int)(h*scale), Gravity.CENTER));
+            }
+            if (resumeAt > 0) p.seekTo(resumeAt, MediaPlayer.SEEK_CLOSEST);
+            if (muted) p.setVolume(0, 0);
+            if (resumed) { p.start(); applySpeed(); playBtn.setText("❚❚"); }
+        });
+        player.setOnCompletionListener(p -> playBtn.setText("▶"));
+        player.setOnErrorListener((p, what, extra) -> {
+            if (stream == p) streamFailed();
+            return true;
+        });
+        try {
+            player.setDataSource(source);
+            player.prepareAsync();
+        } catch (Exception e) { streamFailed(); }
+    }
+
+    private void streamFailed() {
+        mp = null;
+        Toast.makeText(this, "Cannot stream this video. Check the NAS connection or use Keep on device.",
+                Toast.LENGTH_LONG).show();
+        finish();
+    }
+
+    private void releaseStream() {
+        if (stream == null) return;
+        MediaPlayer old = stream;
+        stream = null;
+        mp = null;
+        source.close();
+        new Thread(old::release, "PhotoSync release player").start();
+    }
+
+    @Override protected void onResume() { super.onResume(); resumed = true; }
 
     private TextView white(TextView t) { t.setTextColor(Color.WHITE); return t; }
 
@@ -133,20 +198,26 @@ public class PlayerActivity extends Activity {
                 : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
     }
 
+    private int position() { return streaming ? (mp == null ? 0 : mp.getCurrentPosition()) : video.getCurrentPosition(); }
+    private int duration() { return streaming ? (mp == null ? 0 : mp.getDuration()) : video.getDuration(); }
+    private boolean playing() { return streaming ? mp != null && mp.isPlaying() : video.isPlaying(); }
+    private void pausePlayback() { if (streaming) mp.pause(); else video.pause(); }
+
     private void togglePlay() {
-        if (video.isPlaying()) { video.pause(); playBtn.setText("▶"); }
-        else { video.start(); applySpeed(); playBtn.setText("❚❚"); }
+        if (streaming && mp == null) return;
+        if (playing()) { pausePlayback(); playBtn.setText("▶"); }
+        else { if (streaming) mp.start(); else video.start(); applySpeed(); playBtn.setText("❚❚"); }
     }
 
     private void seekTo(int ms) {
         if (mp != null) mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST); else video.seekTo(ms);
     }
 
-    private void jump(int ms) { seekTo(Math.max(0, Math.min(video.getDuration(), video.getCurrentPosition() + ms))); }
+    private void jump(int ms) { seekTo(Math.max(0, Math.min(duration(), position() + ms))); }
 
     /** One frame back/forward (videos are usually 30 frames a second). */
     private void frame(int dir) {
-        if (video.isPlaying()) { video.pause(); playBtn.setText("▶"); }
+        if (playing()) { pausePlayback(); playBtn.setText("▶"); }
         jump(dir * 34);
     }
 
@@ -158,7 +229,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void applySpeed() {
-        if (mp == null || !video.isPlaying()) return;     // setting a speed would also start playback
+        if (mp == null || !playing()) return;     // setting a speed would also start playback
         try { mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(SPEEDS[speedIdx])); } catch (Exception ignored) {}
     }
 
@@ -180,7 +251,11 @@ public class PlayerActivity extends Activity {
 
     /** Saves the frame on screen as a JPEG next to the video (or in Pictures for motion photos). */
     private void saveFrame() {
-        int pos = video.getCurrentPosition();
+        if (streaming) {
+            Toast.makeText(this, "Keep this video on the device before saving frames", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int pos = position();
         new Thread(() -> {
             String msg;
             MediaMetadataRetriever r = new MediaMetadataRetriever();
@@ -207,13 +282,15 @@ public class PlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
+        if (streaming && mp != null) resumeAt = position();
         super.onPause();
-        if (video.isPlaying()) { video.pause(); playBtn.setText("▶"); }
+        if (playing()) { pausePlayback(); playBtn.setText("▶"); }
     }
 
     @Override protected void onDestroy() {
         main.removeCallbacks(tick);
-        video.stopPlayback();
+        if (streaming) releaseStream(); else video.stopPlayback();
         super.onDestroy();
     }
 }

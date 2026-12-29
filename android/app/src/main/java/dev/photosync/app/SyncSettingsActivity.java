@@ -168,32 +168,47 @@ public class SyncSettingsActivity extends Activity {
             return Offload.keepName(this).replace(" (all photos on this device)", "")
                     + (n > 0 ? " · " + n + " online only" : "");
         });
-        small(c, "Photos that are safely on " + (Prefs.nasOn(this) ? Prefs.nasName(this) : "the cloud")
-                + (Prefs.nasOn(this) && Prefs.googleOn(this) ? " and Google Drive" : "")
-                + " can be removed from this device to save space. You still see them in the gallery (from a small preview, "
-                + "with a ☁ badge); they download when you open them. Tap ☁ in the viewer to keep one here. "
-                + "This setting is for this device only; the PC keeps everything.");
+        small(c, "Newest originals stay here within both limits. Older items use previews. Tap a photo for full quality or play a NAS video to stream it. Delete still removes a synced item everywhere.");
+        TextView usage = small(c, "Measuring storage…");
+        storageUsage(usage);
+        c.addView(Ui.button(this, "Refresh storage", false, v -> storageUsage(usage)), wrap());
         TextView keep = Ui.button(this, "Keep: " + Offload.keepName(this), false, null);
         keep.setOnClickListener(v -> {
             int cur = 0;
             for (int i = 0; i < Offload.KEEP.length; i++) if (Offload.KEEP[i] == Offload.keepDays(this)) cur = i;
             new android.app.AlertDialog.Builder(this).setTitle("Keep on this device")
                     .setSingleChoiceItems(Offload.KEEP_NAMES, cur, (d, w) -> {
-                        prefs.edit().putInt("device_keep_days", Offload.KEEP[w]).apply();
+                        prefs.edit().putBoolean("storage_cleanup", Offload.cleanup(this))
+                                .putInt("device_keep_days", Offload.KEEP[w]).apply();
                         keep.setText("Keep: " + Offload.KEEP_NAMES[w]);
                         d.dismiss();
                         refreshSummaries();
-                        toast(Offload.KEEP[w] == -1 ? "Online-only photos come back at the next sync"
-                                : "Applied after the next sync (only photos already safe everywhere)");
-                        save();
-                        SyncWorker.runNow(this, false);
+                        toast("Applies at the next sync");
                     }).show();
         });
         c.addView(keep, wrap());
+        storageChoice(c, "Recent originals", "original_gb", 20, new int[]{5,10,15,20,30,40,60,100,0});
+        storageChoice(c, "Viewing cache", "cache_gb", 10, new int[]{1,2,5,10,15,20,30});
+        storageChoice(c, "Keep free", "reserve_gb", 15, new int[]{2,5,10,15,20,30,40});
+        CompoundButton favourites = toggle(c, "Keep favourites offline", prefs.getBoolean("pin_favs", false));
+        favourites.setOnCheckedChangeListener((btn, on) -> prefs.edit().putBoolean("pin_favs", on).apply());
+        CompoundButton cleanup = toggle(c, "Free space after verified sync", Offload.cleanup(this));
+        cleanup.setOnCheckedChangeListener((btn, on) -> prefs.edit().putBoolean("storage_cleanup", on).apply());
+        small(c, "Turn on Free space to replace verified local originals with previews. Pins, locked files and unsynced items may exceed the original limit. The reserve pauses downloads. Migration never removes local originals. Changes apply at the next sync.");
+        c.addView(Ui.button(this, "Use 30 days · 20 GB originals · 10 GB cache · 15 GB free", false, v ->
+                new android.app.AlertDialog.Builder(this).setTitle("Apply storage settings?")
+                        .setMessage("After sync, verified older originals and those above 20 GB can leave this device. Their previews stay here. NAS verification does not check the separate Proton transfer.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Apply", (dialog, which) -> {
+                            prefs.edit().putInt("device_keep_days",30).putInt("original_gb",20)
+                                    .putInt("cache_gb",10).putInt("reserve_gb",15)
+                                    .putBoolean("storage_cleanup",true).apply();
+                            recreate();
+                        }).show()), wrap());
 
         c = section(col, "📥", "Migration", () -> prefs.getBoolean("migration_mode", false) ? "On · keeping both copies" : "Off");
         CompoundButton migration = toggle(c, "Merge libraries without syncing deletions", prefs.getBoolean("migration_mode", false));
-        small(c, "Applies to PhotoSync and FoneSync on this device from the next pass. Missing files are copied back. Different versions are kept. Allow space for full downloads. Turn off after all devices finish importing.");
+        small(c, "Applies to PhotoSync and FoneSync on this device from the next pass. Photo downloads respect storage limits. Different versions are kept. Existing originals stay here during migration. Turn off after all devices finish importing.");
         migration.setOnCheckedChangeListener((btn, on) -> {
             prefs.edit().putBoolean("migration_mode", on).apply();
             refreshSummaries();
@@ -563,6 +578,51 @@ public class SyncSettingsActivity extends Activity {
         if (!details.isEmpty()) health.append(details).append("\n");
         log.setText(health.append(l).toString());
         refreshSummaries();
+    }
+
+    private void storageChoice(LinearLayout group, String title, String key, int fallback, int[] choices) {
+        TextView button = Ui.button(this, "", false, null);
+        String[] names = new String[choices.length];
+        for (int i = 0; i < choices.length; i++) names[i] = choices[i] == 0 ? "Unlimited" : choices[i] + " GB";
+        Runnable update = () -> {
+            int value = prefs.getInt(key, fallback);
+            button.setText(title + " · " + (value == 0 ? "Unlimited" : value + " GB"));
+        };
+        update.run();
+        button.setOnClickListener(v -> {
+            int current = 0;
+            for (int i = 0; i < choices.length; i++) if (choices[i] == prefs.getInt(key, fallback)) current = i;
+            new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names, current, (d, i) -> {
+                prefs.edit().putInt(key, choices[i]).apply();
+                update.run();
+                d.dismiss();
+                if (!key.equals("original_gb")) new Thread(() -> Offload.get(this).trimCache()).start();
+            }).show();
+        });
+        group.addView(button, wrap());
+    }
+
+    private String storageSize(long bytes) {
+        return android.text.format.Formatter.formatFileSize(this, bytes);
+    }
+
+    private void storageUsage(TextView view) {
+        new Thread(() -> {
+            Offload off = Offload.get(this);
+            long previews = 0;
+            File[] files = new File(getFilesDir(), "previews").listFiles();
+            if (files != null) for (File f : files) previews += f.length();
+            long online = 0;
+            List<Offload.Row> rows = off.all();
+            for (Offload.Row r : rows) online += r.size;
+            long local = prefs.getLong("original_bytes", -1);
+            String summary = "Originals at last scan · " + (local < 0 ? "Awaiting sync" : storageSize(local))
+                    + "\nOnline only · " + rows.size() + " items (" + storageSize(online) + ")"
+                    + "\nPreviews · " + storageSize(previews)
+                    + "\nViewing cache · " + storageSize(off.cache.usage())
+                    + "\nPhone free · " + storageSize(getFilesDir().getUsableSpace());
+            runOnUiThread(() -> view.setText(summary));
+        }, "PhotoSync storage usage").start();
     }
 
     private boolean updateBar(android.widget.ProgressBar bar, boolean files) {

@@ -95,6 +95,7 @@ public final class Sync {
         File file(String path);
         /** Verify the on-device path against the inventory, bypassing cached hashes. */
         void assertCurrent(String path) throws IOException;
+        default void checkDownload(long size) throws IOException {}
         File tempFile(String path) throws IOException;
         Entry finishDownload(File tmp, String path, Entry remote) throws IOException;
         void move(String src, String dst) throws IOException;
@@ -337,6 +338,7 @@ public final class Sync {
                         Entry e = local.entry(a.dest); state.set(a.dest, e.hash, e.md5); break;
                     }
                     case "conflict": {
+                        local.checkDownload(remote.entry(a.path).size);
                         String renamed = a.dest != null ? a.dest : conflictName(a.path, device, stamp + "-" + UUID.randomUUID().toString().substring(0, 12));
                         local.move(a.path, renamed);
                         upload(local, remote, state, renamed); completed(listener, "upload");
@@ -367,6 +369,7 @@ public final class Sync {
 
     private static void download(Local local, Remote remote, StateStore state, String path) throws IOException {
         Entry r = remote.entry(path);
+        local.checkDownload(r.size);
         File tmp = local.tempFile(path);
         try {
             remote.download(r, tmp);
