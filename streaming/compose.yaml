@@ -7,7 +7,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    cpus: 1.5
+    cpuset: "0,1"
     mem_limit: 1536m
     environment:
       TZ: Europe/Warsaw
