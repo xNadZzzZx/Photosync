@@ -302,6 +302,8 @@ On the phone: about 30 seconds after a new photo or video appears, when you open
 
 ### Online-only photos (save space on the phone)
 
+For lower mobile data use, see [Synology streaming quality and converter setup](streaming/README.md).
+
 In **Sync and settings → On this device**, the recommended preset keeps up to 30 days of recent photos and videos within a shared 20 GB target. It allows up to 10 GB of temporary viewing data and aims to leave 15 GB free. These limits are per phone. Pins, locked files, unsynced items and previews can take additional space. The reserve pauses original downloads when space is low.
 
 Applying the preset enables **Free space after verified sync**. After a successful sync outside migration mode, eligible originals can be replaced by small previews once their copies on the configured photo destinations have been verified. A separate NAS-to-Proton job is outside these checks. If a preview is unavailable the app retries later. Migration leaves existing phone originals in place.

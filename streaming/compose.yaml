@@ -1,0 +1,20 @@
+services:
+  converter:
+    build: .
+    user: "${PHOTOSYNC_UID}:100"
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.5
+    mem_limit: 1536m
+    environment:
+      TZ: Europe/Warsaw
+      QUALITY: "720,480"
+      CACHE_GB: "30"
+      RESERVE_GB: "15"
+      INITIAL_RUN: "0"
+    volumes:
+      - /volume1/PhotoSync:/originals:ro
+      - ${STREAM_DIR}:/streams:rw

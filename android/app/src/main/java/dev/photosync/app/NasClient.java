@@ -459,6 +459,8 @@ public class NasClient implements Sync.Remote {
 
     private static String localMd5(File f) throws IOException { return md5(new FileInputStream(f)); }
 
+    long[] streamInfo(String path) throws IOException { return info(path); }
+
     private long[] info(String nasPath) throws IOException {
         try {
             JSONObject f = call("SYNO.FileStation.List", "getinfo",

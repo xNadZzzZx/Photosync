@@ -35,7 +35,25 @@ public class PlayerActivity extends Activity {
     private MediaPlayer mp, stream;
     private dev.photosync.app.NasVideoSource source;
     private boolean streaming, resumed;
-    private int resumeAt;
+    private int resumeAt, generation, quality;
+    private TextView qualityBtn;
+    private Runnable reload;
+    private static final String[] QUALITIES = dev.photosync.app.core.StreamQuality.LABELS;
+
+    private void chooseQuality() {
+        new android.app.AlertDialog.Builder(this).setTitle("Quality for this video")
+                .setSingleChoiceItems(QUALITIES, quality, (dialog, i) -> {
+                    dialog.dismiss();
+                    switchQuality(i);
+                }).show();
+    }
+
+    private void switchQuality(int i) {
+        quality = i;
+        if (mp != null) resumeAt = position();
+        releaseStream();
+        if (reload != null) reload.run();
+    }
     private SeekBar seek;
     private TextView time, playBtn, speedBtn, muteBtn;
     private LinearLayout controls;
@@ -77,10 +95,11 @@ public class PlayerActivity extends Activity {
             root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
             surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
                 @Override public void surfaceCreated(android.view.SurfaceHolder holder) {
-                    startStream(online, holder, surface, root);
+                    reload = () -> startStream(online, holder, surface, root);
+                    reload.run();
                 }
                 @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) {}
-                @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) { releaseStream(); }
+                @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) { reload = null; releaseStream(); }
             });
         } else root.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         root.setOnClickListener(v -> toggleControls());
@@ -99,6 +118,10 @@ public class PlayerActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
         add(row, "‹ Back", v -> finish());
+        if (streaming) {
+            quality = dev.photosync.app.Prefs.get(this).getInt("stream_quality", 0);
+            qualityBtn = add(row, "Quality", v -> chooseQuality());
+        }
         add(row, "−10s", v -> jump(-10000));
         add(row, "◀ frame", v -> frame(-1));
         playBtn = add(row, "❚❚", v -> togglePlay());
@@ -139,7 +162,35 @@ public class PlayerActivity extends Activity {
                              FrameLayout root) {
         dev.photosync.app.Offload.Row row = dev.photosync.app.Offload.get(this).row(path);
         if (row == null || row.nasId == null) { finish(); return; }
-        source = new dev.photosync.app.NasVideoSource(this, row);
+        int request = ++generation, setting = quality;
+        qualityBtn.setText(QUALITIES[setting] + " …");
+        time.setText("Buffering…");
+        new Thread(() -> {
+            try {
+                dev.photosync.app.NasVideoSource opened =
+                        dev.photosync.app.NasVideoSource.open(getApplicationContext(), row, setting);
+                main.post(() -> {
+                    if (generation != request || isFinishing() || isDestroyed()) { opened.close(); return; }
+                    source = opened;
+                    qualityBtn.setText((setting == 0 ? "Auto · " : "") + QUALITIES[opened.quality]);
+                    prepareStream(holder, view, root);
+                });
+            } catch (Exception ex) {
+                main.post(() -> {
+                    if (generation != request || isFinishing() || isDestroyed()) return;
+                    time.setText("Unavailable");
+                    qualityBtn.setText("Quality");
+                    new android.app.AlertDialog.Builder(this).setTitle("Stream unavailable")
+                            .setMessage("Check the NAS connection or choose another quality. The original can use more data.")
+                            .setPositiveButton("Play original", (d, i) -> switchQuality(1))
+                            .setNeutralButton("Quality", (d, i) -> chooseQuality())
+                            .setNegativeButton("Close", (d, i) -> finish()).show();
+                });
+            }
+        }, "PhotoSync quality").start();
+    }
+
+    private void prepareStream(android.view.SurfaceHolder holder, android.view.SurfaceView view, FrameLayout root) {
         MediaPlayer player = stream = new MediaPlayer();
         player.setDisplay(holder);
         player.setOnPreparedListener(p -> {
@@ -173,6 +224,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void releaseStream() {
+        generation++;
         if (stream == null) return;
         MediaPlayer old = stream;
         stream = null;
