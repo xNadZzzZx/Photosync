@@ -188,6 +188,17 @@ public class SyncSettingsActivity extends Activity {
         });
         c.addView(keep, wrap());
         storageChoice(c, "Recent originals", "original_gb", 20, new int[]{5,10,15,20,30,40,60,100,0});
+        String[] qualities = dev.photosync.app.core.StreamQuality.LABELS;
+        int selectedQuality = prefs.getInt("stream_quality", 0);
+        android.widget.TextView quality = Ui.button(this, "NAS video quality · " + qualities[selectedQuality], false, null);
+        quality.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setTitle("NAS video quality")
+                .setSingleChoiceItems(qualities, prefs.getInt("stream_quality", 0), (dialog, i) -> {
+                    prefs.edit().putInt("stream_quality", i).apply();
+                    quality.setText("NAS video quality · " + qualities[i]);
+                    dialog.dismiss();
+                }).show());
+        c.addView(quality, wrap());
+        small(c, "Auto chooses at playback start. Home Wi-Fi uses Original, other Wi-Fi up to 1080p, metered networks up to 720p and slow connections 480p. Smaller versions require the NAS converter. Keep on device always downloads the original.");
         storageChoice(c, "Viewing cache", "cache_gb", 10, new int[]{1,2,5,10,15,20,30});
         storageChoice(c, "Keep free", "reserve_gb", 15, new int[]{2,5,10,15,20,30,40});
         CompoundButton favourites = toggle(c, "Keep favourites offline", prefs.getBoolean("pin_favs", false));

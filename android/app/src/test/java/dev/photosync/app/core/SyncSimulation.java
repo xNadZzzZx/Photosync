@@ -176,6 +176,15 @@ public class SyncSimulation {
 
     public static void main(String[] args) throws Exception {
         storageTests();
+        check(StreamQuality.choose(0,true,false,50000)==1 && StreamQuality.choose(0,false,false,20000)==2
+                && StreamQuality.choose(0,false,true,8000)==3 && StreamQuality.choose(0,true,false,1500)==4
+                && StreamQuality.choose(4,true,false,50000)==4, "Automatic and manual streaming quality");
+        String digest = "0123456789abcdef0123456789abcdef";
+        check(StreamQuality.path(digest,3).equals("/home/PhotoSyncStreams/v1-"+digest+"-720p.mp4"),
+                "Private video stream path");
+        boolean blockedStream = false;
+        try { StreamQuality.path("../other",4); } catch (IllegalArgumentException ex) { blockedStream = true; }
+        check(blockedStream, "Reject malformed stream path");
         SyncJobs jobs = new SyncJobs();
         check(jobs.start(true), "FoneSync starts");
         java.util.concurrent.FutureTask<Boolean> camera = new java.util.concurrent.FutureTask<>(() -> jobs.start(false));
