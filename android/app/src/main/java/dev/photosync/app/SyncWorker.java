@@ -19,6 +19,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import dev.photosync.app.core.SyncJobs;
+import dev.photosync.app.core.PhotoSettling;
 
 import dev.photosync.app.core.LocalFolder;
 import dev.photosync.app.core.Sync;
@@ -97,6 +98,8 @@ public class SyncWorker extends Worker {
     }
     private static final String FILES = "files_job", CAMERA = "photosync-camera";
     private static final SyncJobs jobs = new SyncJobs();
+    private static final String SETTLE = "photosync-settle";
+    private long nextPhotoCheck;
     private boolean fileJob;
     private String key(String name) { return fileJob ? name + "_files" : name; }
     private String library() { return fileJob ? "FoneSync" : "PhotoSync"; }
@@ -188,7 +191,7 @@ public class SyncWorker extends Worker {
 
     public static void stop(Context c) {
         prefs(c).edit().putBoolean("enabled", false).apply();
-        for (String id : new String[]{PERIODIC, PERIODIC+"-files", WATCH, CAMERA, AUTO, AUTO+"-files",
+        for (String id : new String[]{PERIODIC, PERIODIC+"-files", WATCH, CAMERA, SETTLE, SETTLE+"-next", AUTO, AUTO+"-files",
                 "photosync-retry", "photosync-retry_files"}) WorkManager.getInstance(c).cancelUniqueWork(id);
     }
 
@@ -251,6 +254,8 @@ public class SyncWorker extends Worker {
         String approval = input.getString(KEY_DELETE_TARGET);
         fileJob = input.getBoolean(FILES, approval != null && approval.endsWith("files"));
         if (fileJob && !Prefs.filesOn(c)) return Result.success();
+        if (input.getKeyValueMap().containsKey(SETTLE) && !prefs(c).getBoolean("enabled", false))
+            return Result.success();
         // Periodic jobs installed by older versions have no library selection.
         if (!input.getKeyValueMap().containsKey(FILES) && approval == null && Prefs.filesOn(c))
             queue(c, AUTO, input, true, allowedNetwork(c), ExistingWorkPolicy.KEEP);
@@ -344,6 +349,7 @@ public class SyncWorker extends Worker {
                     }
                 }
             }
+            if (nextPhotoCheck != 0 && prefs(c).getBoolean("enabled", false)) schedulePhotoCheck(c);
             String done = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
             if (!dry && (anyTarget || !failures.isEmpty())) {
                 results.add(media.summary());
@@ -399,6 +405,12 @@ public class SyncWorker extends Worker {
                 if ((a.kind.equals("upload") || a.kind.equals("conflict")) && local.isCloud(a.path)) continue;
                 actions.add(a);
             }
+            int planned = actions.size();
+            if (!files && !dry) {
+                long ready = PhotoSettling.defer(actions, L, System.currentTimeMillis());
+                if (ready != 0 && (nextPhotoCheck == 0 || ready < nextPhotoCheck)) nextPhotoCheck = ready;
+            }
+            int waiting = planned - actions.size();
             if (!migration && nas != null) {            // migration keeps files even when another device deleted them
                 boolean fresh = false;
                 for (Sync.Action a : actions) if (a.kind.equals("upload") && !S.containsKey(a.path)) { fresh = true; break; }
@@ -467,11 +479,15 @@ public class SyncWorker extends Worker {
             }
             if (online > 0) counts.put("online", online);
             if (!counts.containsKey("errors")) {
-                okRemotes.put(name, remote);
-                prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
+                if (waiting == 0) {
+                    okRemotes.put(name, remote);
+                    prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
+                }
             } else failures.add(name);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
-                    + ": " + describe(counts, label);
+                    + ": " + describe(counts, label)
+                    + (waiting == 0 ? "" : " · Waiting for " + waiting + " recent file(s) to finish editing"
+                    + (prefs(c).getBoolean("enabled", false) ? "" : ". Tap Sync now again after 60 seconds"));
         } catch (Sync.MassDeleteException e) {
             log(c, label + ": " + e.getMessage());
             failures.add(name);
@@ -493,6 +509,18 @@ public class SyncWorker extends Worker {
             }
             state.close();
         }
+    }
+
+    private void schedulePhotoCheck(Context c) {
+        // Alternate names so a running recheck can queue its own successor after another edit.
+        boolean next = !getInputData().getBoolean(SETTLE, false);
+        OneTimeWorkRequest check = new OneTimeWorkRequest.Builder(SyncWorker.class)
+                .setInputData(job(new Data.Builder().putBoolean(SETTLE, next).build(), false))
+                .setInitialDelay(Math.max(0, nextPhotoCheck - System.currentTimeMillis()), TimeUnit.MILLISECONDS)
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(allowedNetwork(c)).build())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS).build();
+        WorkManager.getInstance(c).enqueueUniqueWork(next ? SETTLE+"-next" : SETTLE,
+                ExistingWorkPolicy.KEEP, check);
     }
 
     /** After a network failure, try again in about 3 minutes instead of waiting for the 15-minute run. */

@@ -66,6 +66,9 @@ public final class NasVerification {
             nas.upload(file, "photo.jpg", file.lastModified());
             Files.writeString(file.toPath(), "good");
             reject(() -> nas.verifyBeforeOffload(file, entry, entry));
+            nas.trash("photo.jpg");
+            nas.saveIndex();
+            if (nas.listAll().containsKey("photo.jpg")) throw new AssertionError("Synced deletion still visible");
         } finally {
             nas.logout();
         }

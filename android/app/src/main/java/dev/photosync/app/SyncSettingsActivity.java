@@ -203,7 +203,7 @@ public class SyncSettingsActivity extends Activity {
         c = section(col, "⏱", "When to sync", () -> (prefs.getBoolean("enabled", false) ? "Automatic" : "Automatic sync is off")
                 + " · " + (prefs.getBoolean("roaming", false) ? "Wi-Fi, mobile data and roaming"
                 : prefs.getBoolean("mobile_data", false) ? "Wi-Fi and mobile data" : "Wi-Fi only"));
-        small(c, "Syncs by itself after new photos, when you open the app and every 15 minutes. ⟳ Sync now uses any connection.");
+        small(c, "PhotoSync waits 60 seconds after the last edit before uploading, including with Sync now. Automatic sync checks new photos, app opens and every 15 minutes. Sync now uses any connection.");
         mobile = toggle(c, "Also over mobile data", prefs.getBoolean("mobile_data", !prefs.getBoolean("wifi_only", true)));
         roaming = toggle(c, "Also while roaming abroad (may cost extra)", prefs.getBoolean("roaming", false));
         roaming.setEnabled(mobile.isChecked());

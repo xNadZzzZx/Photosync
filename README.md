@@ -80,6 +80,10 @@ Migration mode is off by default. It affects both PhotoSync and FoneSync on the 
 
 **Sync and settings** shows PhotoSync and FoneSync separately. With automatic sync enabled, Android media changes queue a photo scan even during a document transfer. Android controls when work starts, including network and battery limits. **Sync now** requests both enabled libraries. Keep their folders separate on the phone and on each destination. FoneSync pauses if the folders overlap.
 
+PhotoSync waits 60 seconds after a local file’s last modification before uploading it. An edit restarts the wait. With automatic sync enabled, Android queues a fresh check on the permitted network. If automatic sync is off, tap **Sync now** again after the wait. FoneSync runs independently.
+
+In normal two-way sync, deleting a previously synced file removes the unchanged copy on the other side. The Synology-to-Proton task reconciles on its own schedule. Changes on both sides can preserve a conflict copy. Migration mode suppresses deletions and large batches can require review. Removing an album from the sync settings is different from deleting its contents.
+
 The activity log shows the last completed upload and download per destination from this update onward. Previews and scans with no transfers leave those times unchanged. To test, take a photo while FoneSync is busy, check the PhotoSync NAS upload time, then open the new file in the corresponding NAS camera folder.
 
 ## FoneSync: any folders, any files
