@@ -123,7 +123,59 @@ public class SyncSimulation {
         if (!ok) failures++;
     }
 
+    static void storageTests() throws Exception {
+        long now = 500L * 86400000L, gb = StoragePlan.GB;
+        Map<String, Sync.Entry> media = new HashMap<>();
+        media.put("recent", new Sync.Entry("a", 16*gb, now, null, null));
+        media.put("second", new Sync.Entry("b", 6*gb, now-1, null, null));
+        media.put("old", new Sync.Entry("c", 2*gb, now-40L*86400000, null, null));
+        media.put("small", new Sync.Entry("d", 3*gb, now-2, null, null));
+        check(StoragePlan.select(media, Set.of(), Set.of(), 30, now, 20*gb).equals(Set.of("recent","small")),
+                "Storage cap takes newest fitting originals");
+        check(StoragePlan.select(media, Set.of(), Set.of(), 60, now, 30*gb).size() == 4,
+                "60 day option retains older items");
+        check(StoragePlan.select(media, Set.of(), Set.of("old"), 0, now, gb).equals(Set.of("old")),
+                "Pinned original survives zero days even above budget");
+        check(StoragePlan.select(media, Set.of("old"), Set.of(), -2, now, gb).equals(Set.of("old")),
+                "Own-device option preserves existing files");
+        check(StoragePlan.fits(16*gb, 15*gb, gb) && !StoragePlan.fits(16*gb, 15*gb, gb+1),
+                "Free space reserve is respected");
+        File folder = Files.createTempDirectory("viewcache").toFile();
+        ViewingCache vc = new ViewingCache(folder);
+        File first = new File(folder,"first"), second = new File(folder,"second");
+        Files.writeString(first.toPath(),"1234"); vc.touch(first);
+        Files.writeString(second.toPath(),"1234"); vc.touch(second); vc.touch(first);
+        check(vc.reserve(4,8,0) && first.exists() && !second.exists(), "Cache evicts least recently used first");
+        check(!vc.reserve(9,8,0) && !vc.reserve(5,8,0), "Cache includes outstanding writes");
+        vc.finish(4,null);
+        int page = VideoBlocks.BLOCK;
+        List<Long> requests = new ArrayList<>();
+        VideoBlocks.Source reader = (start,length) -> {
+            requests.add(start);
+            byte[] data = new byte[length];
+            Arrays.fill(data, (byte)(start/page+1));
+            return data;
+        };
+        VideoBlocks movie = new VideoBlocks(reader, 8L*page+9, "test", vc, () -> 3L*page, () -> 0);
+        byte[] buf = new byte[24];
+        check(movie.read(0,buf,1,16) == 16 && buf[1]==1 && requests.size()==1, "Playback reads only first block");
+        check(movie.read(8L*page,buf,0,20)==9 && buf[0]==9 && requests.size()==2, "Video seek skips intermediate blocks");
+        check(movie.read(0,buf,0,20)==20 && requests.size()==2 && movie.read(8L*page+9,buf,0,1)==-1,
+                "Video seek back reuses cached block and handles EOF");
+        VideoBlocks offline = new VideoBlocks((p,n) -> {throw new IOException();},8L*page+9,"test",
+                new ViewingCache(folder), () -> 3L*page, () -> 0);
+        check(offline.read(0,buf,0,1)==1, "Previously viewed segment available offline after restart");
+        long used = vc.usage();
+        VideoBlocks low = new VideoBlocks(reader, page, "other", vc, () -> 0, () -> 0);
+        check(low.read(1,buf,0,1)==1 && used==vc.usage(), "Video plays in memory with no disk budget");
+        boolean failed=false;
+        try { new VideoBlocks((p,n)->new byte[0], 1024, "bad", vc, ()->1024, ()->0).read(0,buf,0,1); }
+        catch (EOFException expected) { failed=true; }
+        check(failed,"Truncated segments rejected");
+    }
+
     public static void main(String[] args) throws Exception {
+        storageTests();
         SyncJobs jobs = new SyncJobs();
         check(jobs.start(true), "FoneSync starts");
         java.util.concurrent.FutureTask<Boolean> camera = new java.util.concurrent.FutureTask<>(() -> jobs.start(false));

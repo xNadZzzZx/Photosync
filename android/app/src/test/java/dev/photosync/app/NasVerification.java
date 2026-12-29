@@ -43,12 +43,18 @@ public final class NasVerification {
             }
             Sync.Entry entry = nas.upload(file, "photo.jpg", file.lastModified());
             if (args[2].equals("download")) {
+                try {
+                    nas.videoRange(entry.id, entry.size, 1, 2);
+                    throw new AssertionError("Ignored Range accepted");
+                } catch (IOException expected) { /* full body must never become a playback block */ }
                 Sync.Entry pending = new Sync.Entry("pending", entry.size, entry.mtimeMs, entry.id, null);
                 reject(() -> nas.download(pending, tmp));
                 return;
             }
             nas.download(entry, tmp);
             if (Files.mismatch(file.toPath(), tmp.toPath()) != -1) throw new AssertionError("Bad download");
+            if (!new String(nas.videoRange(entry.id, entry.size, 1, 2)).equals("oo"))
+                throw new AssertionError("Wrong video byte range");
             nas.verifyBeforeOffload(file, entry, entry);
             if (!LocalFolder.matchesOriginal(file, entry)) throw new AssertionError("Valid cache rejected");
             Files.writeString(file.toPath(), "edit");

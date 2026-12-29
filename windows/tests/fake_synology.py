@@ -208,7 +208,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         data = FILES[path]["data"]
         if CFG.get("damage_download") and data:
             data = bytes([data[0] ^ 1]) + data[1:]
-        self.send_response(200)
+        byte_range = self.headers.get("Range")
+        if byte_range and not CFG.get("damage_download"):
+            first, last = map(int, byte_range[6:].split("-"))
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
+            data = data[first:last+1]
+        else:
+            self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

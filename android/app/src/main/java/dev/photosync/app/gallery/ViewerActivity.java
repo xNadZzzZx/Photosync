@@ -138,13 +138,19 @@ public class ViewerActivity extends Activity {
             pm.getMenu().add(0, 11, 4, "Tags and note…");
             pm.getMenu().add(0, 12, 6, "Move to Locked album");
         }
+        dev.photosync.app.Offload store = dev.photosync.app.Offload.get(this);
         if (m.cloud()) pm.getMenu().add(0, 13, 0, "⬇ Keep on this device");
+        else pm.getMenu().add(0, 15, 0, store.pinned(m.file) ? "Remove offline pin" : "Pin for offline viewing");
         if (!m.video && !m.cloud()) pm.getMenu().add(0, 14, 9, "Use as album icon");
         pm.setOnMenuItemClickListener(it -> {
             int id = it.getItemId();
             if (m.cloud() && (id == 2 || id == 3 || id == 4 || id == 6 || id == 7 || id == 8 || id == 10 || id == 12)) { needsFile(m); return true; }
             switch (id) {
                 case 13: keepOnDevice(); break;
+                case 15:
+                    store.pin(m.file, !store.pinned(m.file));
+                    Toast.makeText(this, store.pinned(m.file) ? "Pinned offline" : "Offline pin removed", Toast.LENGTH_SHORT).show();
+                    break;
                 case 14:
                     AlbumStyle.useAsIcon(this, m);
                     Toast.makeText(this, "Now the icon of " + m.file.getParentFile().getName(), Toast.LENGTH_SHORT).show();
@@ -187,13 +193,10 @@ public class ViewerActivity extends Activity {
         String sp = Actions.syncPath(this, m.file);
         dev.photosync.app.Offload.Row r = sp == null ? null : off.row(sp);
         if (r == null) return;
-        if (dev.photosync.app.Offload.keepDays(this) == 0)
-            Toast.makeText(this, "Note: \"Keep on this device\" is set to Nothing, so it may go online-only again at the next sync.",
-                    Toast.LENGTH_LONG).show();
         cloud.setText("⬇ Downloading…");
         io.execute(() -> {
             String err = null;
-            try { Actions.lastDest = off.restore(r, m.file); } catch (Exception e) { err = e.getMessage(); }
+            try { Actions.lastDest = off.restore(r, m.file); off.pin(m.file, true); } catch (Exception e) { err = e.getMessage(); }
             String e = err;
             main.post(() -> {
                 if (e != null) { Toast.makeText(this, "Couldn't download: " + e, Toast.LENGTH_LONG).show(); title(); return; }
@@ -420,6 +423,14 @@ public class ViewerActivity extends Activity {
             /** Videos open in the full player (speed, frame by frame, save frame). */
             void startVideo() {
                 if (m.cloud()) {
+                    String path = Actions.syncPath(ViewerActivity.this, m.file);
+                    dev.photosync.app.Offload.Row row = path == null ? null :
+                            dev.photosync.app.Offload.get(ViewerActivity.this).row(path);
+                    if (row != null && row.nasId != null && dev.photosync.app.Prefs.nasOn(ViewerActivity.this)) {
+                        startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
+                                .putExtra("nasVideo", path));
+                        return;
+                    }
                     Actions.withFiles(ViewerActivity.this, java.util.Collections.singletonList(m), got ->
                             startActivity(new android.content.Intent(ViewerActivity.this, PlayerActivity.class)
                                     .setData(got.get(0).uri).putExtra("path", got.get(0).file.getPath())));

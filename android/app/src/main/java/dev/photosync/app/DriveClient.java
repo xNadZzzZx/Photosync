@@ -238,6 +238,22 @@ public class DriveClient implements Sync.Remote {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
+    void thumbnail(String id, File dest) throws IOException {
+        JSONObject meta = json("GET", API + "/files/" + enc(id) + "?fields=thumbnailLink", null);
+        URL url = new URL(meta.optString("thumbnailLink", ""));
+        if (!"https".equals(url.getProtocol()) || !url.getHost().endsWith(".googleusercontent.com"))
+            throw new IOException("No Drive preview");
+        HttpURLConnection h = open("GET", url.toString(), null, null);
+        try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[16384];
+            int bytes = 0;
+            for (int n; (n = in.read(buf)) > 0;) {
+                if ((bytes += n) > 4 * 1024 * 1024) throw new IOException("Preview too large");
+                out.write(buf, 0, n);
+            }
+        } finally { h.disconnect(); }
+    }
+
     @Override public void download(Sync.Entry e, File dest) throws IOException {
         HttpURLConnection c = open("GET", API + "/files/" + e.id + "?alt=media", null, null);
         try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(dest)) {

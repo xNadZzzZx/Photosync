@@ -440,7 +440,8 @@ public class SyncWorker extends Worker {
             }
             if (blocked != null && !allow) throw blocked;
             // Do not change any online-only records before the delete guard has passed.
-            int online = migration ? 0 : straightToCloud(c, label, actions, local, remote, nas, R, state, name);
+            previewDeferred = 0;
+            int online = straightToCloud(c, label, actions, local, remote, nas, R, state, name, L);
             work.clear();
             for (Sync.Action x : actions) if (!x.kind.equals("record") && !x.kind.equals("forget")) work.add(x);
             String device = Build.MODEL.replace(' ', '-');
@@ -481,11 +482,12 @@ public class SyncWorker extends Worker {
             if (!counts.containsKey("errors")) {
                 if (waiting == 0) {
                     okRemotes.put(name, remote);
-                    prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
+                    if (previewDeferred == 0) prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
                 }
             } else failures.add(name);
             return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
                     + ": " + describe(counts, label)
+                    + (previewDeferred == 0 ? "" : " · " + previewDeferred + " previews pending")
                     + (waiting == 0 ? "" : " · Waiting for " + waiting + " recent file(s) to finish editing"
                     + (prefs(c).getBoolean("enabled", false) ? "" : ". Tap Sync now again after 60 seconds"));
         } catch (Sync.MassDeleteException e) {
@@ -532,60 +534,90 @@ public class SyncWorker extends Worker {
         WorkManager.getInstance(c).enqueueUniqueWork(key("photosync-retry"), ExistingWorkPolicy.KEEP, r);
     }
 
-    /**
-     * With "Keep on this device" set to less than everything, photos from elsewhere that are older than
-     * that aren't downloaded at all: they're added online-only with a preview (the NAS's own preview, or
-     * for Google Drive a temporary download). Removes those downloads from the action list.
-     */
-    private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local, Sync.Remote remote,
-                                NasClient nas, Map<String, Sync.Entry> R, SqliteState state, String name) {
-        int days = Offload.keepDays(c);
-        if (days == -1 || name.endsWith("files")) return 0;
-        long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
-        List<Sync.Action> pick = new ArrayList<>();
-        for (Sync.Action a : actions) {
-            if (!a.kind.equals("download") || a.path.startsWith(Locked.KEY + "/")) continue;
-            Sync.Entry r = R.get(a.path);
-            boolean fresh = local.entry(a.path) == null;           // not on this device at all
-            if (r != null && r.mtimeMs < cutoff && (fresh || local.isCloud(a.path))) pick.add(a);
-        }
-        if (pick.isEmpty()) return 0;
+    /** Filter automatic downloads without changing the deletion plan. Missing previews are retried. */
+    private int straightToCloud(Context c, String label, List<Sync.Action> actions, Offload.Local local,
+                                Sync.Remote remote, NasClient nas, Map<String, Sync.Entry> R,
+                                SqliteState state, String name, Map<String, Sync.Entry> L) {
+        if (name.endsWith("files")) return 0;
         Offload off = Offload.get(c);
+        off.trimCache();
+        Set<String> present = new HashSet<>();
+        long used = 0;
+        for (String p : L.keySet()) if (!local.isCloud(p)) {
+            present.add(p);
+            used += L.get(p).size;
+        }
+        prefs(c).edit().putLong("original_bytes", used).apply();
+        Map<String, Sync.Entry> candidates = new HashMap<>(L);
+        List<Sync.Action> downloads = new ArrayList<>();
+        for (Sync.Action a : actions) {
+            if (!a.kind.equals("download") || !R.containsKey(a.path)) continue;
+            candidates.put(a.path, R.get(a.path));
+            downloads.add(a);
+        }
+        if (downloads.isEmpty()) return 0;
+        Set<String> keep = off.selected(candidates, present, local::file);
+        long budget = Math.max(0, Offload.limit(c) - used);
+        long room = Math.max(0, c.getFilesDir().getUsableSpace() - Offload.floor(c));
+        downloads.sort(Comparator.comparingLong((Sync.Action a) -> R.get(a.path).mtimeMs).reversed());
+        Set<Sync.Action> held = new HashSet<>();
+        for (Sync.Action a : downloads) {
+            Sync.Entry entry = R.get(a.path);
+            // Existing originals are never replaced with a placeholder during sync.
+            if (present.contains(a.path) || a.path.startsWith(Locked.KEY + "/")) {
+                room = Math.max(0, room - entry.size);
+                continue;
+            }
+            boolean pinned = off.protectedFile(local.file(a.path));
+            if (keep.contains(a.path) && (pinned || entry.size <= budget) && entry.size <= room) {
+                budget = Math.max(0, budget - entry.size);
+                room -= entry.size;
+            } else held.add(a);
+        }
+        if (held.isEmpty()) return 0;
+        actions.removeAll(held);  // fail closed even if metadata lookup or thumbnail decoding fails
         File tmpDir = new File(c.getCacheDir(), "previews-tmp");
         tmpDir.mkdirs();
-        int done = 0;
-        for (int i = 0; i < pick.size(); i++) {
-            Sync.Action a = pick.get(i);
-            progress(c, label + ": adding online-only photos, " + (i + 1) + " of " + pick.size(), i + 1, pick.size());
+        int done = 0, index = 0;
+        for (Sync.Action a : downloads) {
+            if (!held.contains(a)) continue;
+            progress(c, label + ": preparing previews, " + (++index) + " of " + held.size(), index, held.size());
             Sync.Entry r = R.get(a.path);
-            if (r.md5 == null && nas != null) {             // not known yet: ask (or read) it now
-                try { String m = nas.md5Of(r.id); r = new Sync.Entry("md5:" + m, r.size, r.mtimeMs, r.id, m); }
-                catch (IOException e) { log(c, label + ": " + a.path + ": " + e.getMessage()); continue; }
-            }
-            String ext = MediaRepo.ext(a.path);
-            boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
-                    || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");
-            File tmp = new File(tmpDir, "p" + i + "." + ext);
+            File tmp = new File(tmpDir, "preview.jpg");
             try {
-                boolean viaThumb = false;
+                if (isStopped()) throw new java.util.concurrent.CancellationException();
+                if (!Offload.room(c, 5_000_000)) break;
+                String ext = MediaRepo.ext(a.path);
+                boolean video = Arrays.asList("mp4","mov","3gp","mkv","webm","avi","m4v").contains(ext);
                 if (nas != null) {
-                    try { nas.thumbnail(r.id, tmp); viaThumb = true; } catch (IOException ignored) {}
-                }
-                if (!viaThumb) remote.download(r, tmp);              // no NAS preview: download, make one, delete
-                if (local.isCloud(a.path)) off.remove(a.path);
-                off.addCloud(a.path, r, video && !viaThumb, nas != null ? r.id : null, nas == null ? r.id : null, tmp);
+                    if (r.md5 == null) {
+                        String m = nas.md5Of(r.id, () -> { throw new IOException("NAS checksum unavailable"); });
+                        if (!m.matches("[a-f0-9]{32}")) throw new IOException("Invalid NAS checksum");
+                        r = new Sync.Entry("md5:" + m, r.size, r.mtimeMs, r.id, m);
+                    }
+                    try { nas.thumbnail(r.id, tmp); }
+                    catch (IOException e) {
+                        if (!video) throw e;
+                        VideoPoster.create(nas, r, tmp);
+                    }
+                } else ((DriveClient) remote).thumbnail(r.id, tmp);
+                local.assertCurrent(a.path);
+                off.addCloud(a.path, r, video, nas != null ? r.id : null, nas == null ? r.id : null, tmp);
                 state.set(a.path, r.hash, r.md5);
-                actions.remove(a);
                 done++;
+            } catch (java.util.concurrent.CancellationException stopped) {
+                throw stopped;
             } catch (Exception e) {
-                log(c, label + ": couldn't add " + a.path + " online-only (" + e.getMessage() + "); downloading instead");
-            } finally {
-                tmp.delete();
-            }
+                if (index - done <= 3) log(c, label + ": preview unavailable for " + a.path + " (original left online)");
+            } finally { tmp.delete(); }
         }
         state.commit();
+        previewDeferred = held.size() - done;
+        if (previewDeferred > 0) log(c, label + ": " + previewDeferred + " previews pending. Will retry on next sync.");
         return done;
     }
+
+    private int previewDeferred;
 
     /** Every folder in FoneSync on the NAS also comes to this device (in internal storage, same name). */
     private void addNasFolders(Context c) {
@@ -646,10 +678,8 @@ public class SyncWorker extends Worker {
      * online-only (preview kept, file removed); online-only photos inside the time come back.
      */
     private String space(Context c, Map<String, File> roots) {
-        int days = Offload.keepDays(c);
         Offload off = Offload.get(c);
-        if (days == -1 && off.count() == 0) return "";
-        long cutoff = days <= 0 ? Long.MAX_VALUE : System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        boolean cleanup = Offload.cleanup(c);
         String first = okRemotes.keySet().iterator().next();
         SqliteState hashes = new SqliteState(c, first);
         int back = 0, freed = 0, failed = 0;
@@ -658,39 +688,35 @@ public class SyncWorker extends Worker {
         List<File> changed = new ArrayList<>();
         try {
             LocalFolder lf = new LocalFolder(roots, Prefs.trash(), hashes, files -> {});
-            // 1. bring back what should be on the device
-            List<Offload.Row> want = new ArrayList<>();
-            for (Offload.Row r : off.all())
-                if (lf.covers(r.path) && (days == -1 || (days > 0 && r.mtime >= cutoff))) want.add(r);
-            for (int i = 0; i < want.size(); i++) {
-                Offload.Row r = want.get(i);
-                progress(c, "Bringing photos back to this device, " + (i + 1) + " of " + want.size(), i + 1, want.size());
-                try { changed.add(off.restore(r, lf.file(r.path))); back++; }
-                catch (IOException e) { failed++; log(c, "Could not bring back " + r.path + ": " + e.getMessage()); }
-            }
-            if (days == -2) return "";                  // own photos stay; nothing else comes down
-            if (days == -1) return back + failed == 0 ? "" : "On this device: " + back + " brought back"
-                    + (failed > 0 ? ", " + failed + " not yet (see log)" : "");
-            // 2. free up space: only photos that every target has, unchanged
+            // Keep online rows in the budget. Reclaim space before considering any restores.
             Map<String, Map<String, String>> synced = new HashMap<>();
             for (String t : okRemotes.keySet()) {
                 SqliteState st = new SqliteState(c, t);
                 try { synced.put(t, st.all()); } finally { st.close(); }
             }
             Map<String, Sync.Entry> L = lf.scan();
+            long used = 0;
+            for (Sync.Entry e : L.values()) used += e.size;
+            Map<String, Sync.Entry> inventory = new HashMap<>(L);
+            List<Offload.Row> cloud = off.all();
+            for (Offload.Row r : cloud) if (lf.covers(r.path)) inventory.putIfAbsent(r.path, r.entry(null));
+            Set<String> keep = off.selected(inventory, L.keySet(), lf::file);
             List<String> todo = new ArrayList<>();
             for (Map.Entry<String, Sync.Entry> e : L.entrySet()) {
                 String p = e.getKey();
                 if (p.startsWith(Locked.KEY + "/")) continue;                    // the Locked album stays here
-                File f = lf.file(p);
-                if (f.lastModified() >= cutoff) continue;
+                if (!cleanup || off.protectedFile(lf.file(p))) continue;
+                if (Offload.keepDays(c) == -2) continue;
                 boolean everywhere = true;
                 for (Map.Entry<String, Sync.Remote> t : okRemotes.entrySet())
                     if (!e.getValue().hash.equals(synced.get(t.getKey()).get(p)) || t.getValue().entry(p) == null) everywhere = false;
                 if (everywhere && media.canOffload(p, e.getValue())) todo.add(p);
             }
+            todo.sort(Comparator.comparingLong(p -> L.get(p).mtimeMs));
             for (int i = 0; i < todo.size(); i++) {
                 String p = todo.get(i);
+                if (isStopped() || !Offload.cleanup(c) || prefs(c).getBoolean("migration_mode", false)) break;
+                if (keep.contains(p) && used <= Offload.limit(c) && Offload.room(c, 0)) continue;
                 progress(c, "Freeing up space, " + (i + 1) + " of " + todo.size(), i + 1, todo.size());
                 File f = lf.file(p);
                 long size = f.length();
@@ -709,9 +735,21 @@ public class SyncWorker extends Worker {
                 boolean video = ext.equals("mp4") || ext.equals("mov") || ext.equals("3gp") || ext.equals("mkv")
                         || ext.equals("webm") || ext.equals("avi") || ext.equals("m4v");
                 if (off.offload(p, f, L.get(p), nr == null ? null : nr.entry(p).id, gr == null ? null : gr.entry(p).id, video)) {
-                    freed++; freedBytes += size; changed.add(f);
-                }
+                    freed++; freedBytes += size; used -= size; changed.add(f);
+                } else failed++;
             }
+            cloud.sort(Comparator.comparingLong((Offload.Row r) -> r.mtime).reversed());
+            for (Offload.Row r : cloud) {
+                if (isStopped()) break;
+                if (!keep.contains(r.path) || !lf.covers(r.path) || L.containsKey(r.path)) continue;
+                File dest = lf.file(r.path);
+                boolean pinned = off.protectedFile(dest);
+                if (!Offload.room(c, r.size) || (!pinned && r.size > Offload.limit(c) - used)) continue;
+                progress(c, "Bringing photos back to this device: " + (back + 1), 0, 0);
+                try { changed.add(off.restore(r, dest)); used += r.size; back++; }
+                catch (IOException e) { failed++; log(c, "Could not bring back " + r.path + ": " + e.getMessage()); }
+            }
+            prefs(c).edit().putLong("original_bytes", used).apply();
         } catch (IOException e) {
             failed++;
             log(c, "Keep on this device: " + e.getMessage());

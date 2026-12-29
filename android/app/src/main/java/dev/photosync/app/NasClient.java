@@ -244,6 +244,11 @@ public class NasClient implements Sync.Remote {
     private String url(String api) { return base + "/webapi/" + apis.get(api)[0]; }
 
     private HttpURLConnection open(String api, String method, Map<String, String> params, int timeout) throws IOException {
+        return open(api, method, params, timeout, null);
+    }
+
+    private HttpURLConnection open(String api, String method, Map<String, String> params, int timeout,
+                                   String range) throws IOException {
         StringBuilder b = new StringBuilder();
         for (Map.Entry<String, String> e : form(api, method, params).entrySet()) {
             if (b.length() > 0) b.append('&');
@@ -257,6 +262,11 @@ public class NasClient implements Sync.Remote {
                 h.setConnectTimeout(30000); h.setReadTimeout(timeout);
                 h.setRequestMethod("POST"); h.setDoOutput(true);
                 h.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                if (range != null) {
+                    h.setInstanceFollowRedirects(false);
+                    h.setRequestProperty("Accept-Encoding", "identity");
+                    h.setRequestProperty("Range", range);
+                }
                 h.setFixedLengthStreamingMode(body.length);
                 try (OutputStream o = h.getOutputStream()) { o.write(body); }
                 h.getResponseCode();
@@ -283,15 +293,38 @@ public class NasClient implements Sync.Remote {
     }
 
     /** The NAS's own preview of a photo or video (made by DSM), saved as a JPEG. */
+    /** Read a playback segment only. Never accept an ignored range or use this as a verified original. */
+    public byte[] videoRange(String path, long size, long first, int length) throws IOException {
+        if (first < 0 || length <= 0 || length > 4 * 1024 * 1024 || first > size - length)
+            throw new IOException("Invalid video range");
+        String interval = first + "-" + (first + length - 1);
+        HttpURLConnection h = open("SYNO.FileStation.Download", "download",
+                p("path", arr(path), "mode", "download"), 30000, "bytes=" + interval);
+        try {
+            if (h.getResponseCode() != 206 ||
+                    !("bytes " + interval + "/" + size).equals(h.getHeaderField("Content-Range")))
+                throw new IOException("Video changed or partial playback unavailable");
+            byte[] data = new byte[length];
+            try (java.io.DataInputStream in = new java.io.DataInputStream(h.getInputStream())) {
+                in.readFully(data);
+            }
+            return data;
+        } finally { h.disconnect(); }
+    }
+
     public void thumbnail(String nasPath, File dest) throws IOException {
-        HttpURLConnection h = open("SYNO.FileStation.Thumb", "get", p("path", nasPath, "size", "large"), 60000);
+        HttpURLConnection h = open("SYNO.FileStation.Thumb", "get", p("path", nasPath, "size", "small"), 60000);
         try {
             String ct = h.getContentType();
-            if (h.getResponseCode() != 200 || (ct != null && (ct.contains("json") || ct.contains("html"))))
+            if (h.getResponseCode() != 200 || h.getContentLengthLong() > 4 * 1024 * 1024 || (ct != null && (ct.contains("json") || ct.contains("html"))))
                 throw new NasException("No preview from the NAS", 0);
             try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
                 byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                int bytes = 0;
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    if ((bytes += n) > 4 * 1024 * 1024) throw new IOException("Preview too large");
+                    out.write(buf, 0, n);
+                }
             }
         } finally { h.disconnect(); }
         if (dest.length() < 100) { dest.delete(); throw new NasException("No preview from the NAS", 0); }
