@@ -173,7 +173,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out.append({"path": x, "isdir": False})
                 continue
             if x not in FILES:
-                out.append({"path": x, "error": {"code": 408}})
+                if x.endswith(("park ", "park")):
+                    out.append({"path": x, "code": 408})
+                else:
+                    out.append({"path": x, "error": {"code": 408}})
                 continue
             f = FILES[x]
             out.append({"name": x.rsplit("/", 1)[1], "path": x, "isdir": False,

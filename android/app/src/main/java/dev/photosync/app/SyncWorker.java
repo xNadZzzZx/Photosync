@@ -230,7 +230,7 @@ public class SyncWorker extends Worker {
         String stamp = new SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(new Date());
         List<String> lines = new ArrayList<>(Arrays.asList(p.getString("log", "").split("\n")));
         lines.add(stamp + "  " + line);
-        while (lines.size() > 80) lines.remove(0);
+        while (lines.size() > 300) lines.remove(0);
         p.edit().putString("log", String.join("\n", lines).trim()).apply();
     }
 
@@ -380,6 +380,7 @@ public class SyncWorker extends Worker {
             progress(c, label + ": looking at the files…", 0, 0);
             if (name.startsWith("nas")) {
                 remote = nas = (files ? Prefs.nas(c, state, null, Prefs.filesNasFolder(c)) : Prefs.nas(c, state, null)).connect();
+                Diagnostics.route(c, name, nas);
                 if (!dry) nas.enableActivity(Prefs.activityId(c), Build.MODEL);
                 nas.listProgress = (d, t) -> progress(c, label + ": checking files already there, " + d + " of " + t, d, t);
                 String did = nas.deviceId();
@@ -459,7 +460,7 @@ public class SyncWorker extends Worker {
             final int n = work.size();
             final long[] done = {0, 0};                 // items, bytes
             Map<String, Integer> counts = Sync.execute(actions, local, remote, state, device, stamp,
-                    line -> log(c, label + ": " + line), a -> {
+                    line -> log(c, label + ": " + (name.startsWith("nas") ? line.replace("(new on Drive)", "(new on NAS)") : line)), a -> {
                         if (a.kind.equals("record") || a.kind.equals("forget")) return;
                         done[0]++;
                         String verb = a.kind.equals("upload") ? "uploading" : a.kind.equals("download") ? "downloading"
@@ -485,7 +486,7 @@ public class SyncWorker extends Worker {
                     if (previewDeferred == 0) prefs(c).edit().putLong("last_ok_" + name, System.currentTimeMillis()).apply();
                 }
             } else failures.add(name);
-            return label + (nas != null ? " (" + (nas.via().contains("quickconnect") ? "QuickConnect" : "home") + ")" : "")
+            return label + (nas != null ? " (" + nas.description() + ")" : "")
                     + ": " + describe(counts, label)
                     + (previewDeferred == 0 ? "" : " · " + previewDeferred + " previews pending")
                     + (waiting == 0 ? "" : " · Waiting for " + waiting + " recent file(s) to finish editing"
