@@ -25,6 +25,30 @@ public final class VideoBlocks {
         this.floor = floor;
     }
 
+    /** A cache hit for offline viewing requires all blocks from the same encode. */
+    public static long[] offline(File directory, String prefix) {
+        File[] files = directory.listFiles();
+        if (files == null) return null;
+        String start = "video-" + prefix;
+        long[] best = null;
+        for (File file : files) {
+            String name = file.getName();
+            if (!name.startsWith(start) || !name.endsWith("-0")) continue;
+            String[] parts = name.substring(start.length()).split("-");
+            if (parts.length != 3) continue;
+            try {
+                long stamp = Long.parseLong(parts[0]), bytes = Long.parseLong(parts[1]);
+                if (bytes <= 0 || bytes > (long) files.length * BLOCK || (best != null && stamp <= best[1])) continue;
+                String base = start + stamp + "-" + bytes + "-";
+                long pos = 0;
+                while (pos < bytes && new File(directory, base + pos).length() == Math.min(BLOCK, bytes - pos))
+                    pos += BLOCK;
+                if (pos >= bytes) best = new long[]{bytes, stamp};
+            } catch (NumberFormatException ignored) {}
+        }
+        return best;
+    }
+
     public synchronized int read(long pos, byte[] dest, int offset, int count) throws IOException {
         if (pos < 0) throw new IOException("Invalid position");
         if (count == 0) return 0;
