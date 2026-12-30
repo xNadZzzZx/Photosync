@@ -779,6 +779,11 @@ def cmd_status(args):
 
 
 def main():
+    if sys.platform == "win32" and len(sys.argv) == 2:
+        from photosync.external_photo import is_photo_path, show_photo
+        if is_photo_path(sys.argv[1]):
+            show_photo(sys.argv[1])
+            return
     if sys.platform == "win32" and len(sys.argv) == 1:
         from photosync.qt_desktop import launch
         launch(sys.modules[__name__])
